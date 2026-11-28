@@ -6,11 +6,12 @@ const LS = {
   set(k, v) { localStorage.setItem('psc.' + k, JSON.stringify(v)); },
   del(k) { localStorage.removeItem('psc.' + k); },
 };
-const BREAK_SECONDS = 60;
+// time for the first shot after the break (set in setup, default 60)
+const breakSeconds = () => (M && M.setup.breakSec) || 60;
 const EXT_GRACE_MS = 3000;   // an extension tapped this soon after the buzzer still counts
 
 // ================= state =================
-let setup = LS.get('setup', { p1: '', p2: '', game: 9, race: 5, clockSec: 45, tableFt: 9, early10: 1 });
+let setup = LS.get('setup', { p1: '', p2: '', game: 9, race: 5, clockSec: 45, breakSec: 60, tableFt: 9, early10: 1 });
 let M = LS.get('match', null);   // { setup, wins, history, rackNo, rack, over }
 const C = { state: 'idle', dur: 45, endAt: 0, lastWhole: null, firstShot: true };
 let camOn = false, stream = null, detector = null, debugOn = false;
@@ -33,6 +34,7 @@ function refreshSetup() { $('#early10Field').classList.toggle('hidden', setup.ga
 function initSetup() {
   $('#p1').value = setup.p1; $('#p2').value = setup.p2;
   $('#race').value = setup.race; $('#clockSec').value = setup.clockSec;
+  $('#breakSec').value = setup.breakSec || 60;
   bindSeg('#gameSeg', 'game'); bindSeg('#tableSeg', 'tableFt'); bindSeg('#early10Seg', 'early10');
   refreshSetup();
   $$('.stepper button').forEach(b => b.addEventListener('click', () => {
@@ -49,6 +51,7 @@ function initSetup() {
     setup.p2 = $('#p2').value.trim() || 'Player 2';
     setup.race = Math.max(1, Number($('#race').value) || 1);
     setup.clockSec = Math.max(5, Number($('#clockSec').value) || 45);
+    setup.breakSec = Math.max(5, Number($('#breakSec').value) || 60);
     LS.set('setup', setup);
     newMatch();
   };
@@ -202,7 +205,7 @@ function startClock(seconds) {
   Sound.start();
   paintClock();
 }
-function nextDuration() { return C.firstShot ? BREAK_SECONDS : C.dur; }
+function nextDuration() { return C.firstShot ? breakSeconds() : C.dur; }
 function toWaiting() { C.state = 'waiting'; paintClock(); }
 function toIdle(announce) {
   C.state = 'idle';
@@ -242,8 +245,8 @@ function paintClock() {
         : 'Tap to start';
       break;
     default:
-      n = BREAK_SECONDS;
-      msg = camOn ? 'Waiting for the break' : 'Tap after the break (60 s)';
+      n = breakSeconds();
+      msg = camOn ? 'Waiting for the break' : `Tap after the break (${breakSeconds()} s)`;
   }
   num.textContent = n;
   st.textContent = msg;
@@ -330,7 +333,7 @@ function onDetector(type, snap) {
     // waiting for the break: look for a rack, then for the balls spreading out
     if (track.rackSeen && snap.count >= 3 && snap.clustered < 0.5) {
       track.lastCount = snap.count;
-      startClock(BREAK_SECONDS);
+      startClock(breakSeconds());
     } else if (snap.count >= 5 && snap.clustered >= 0.7) {
       track.rackSeen = true;
     }

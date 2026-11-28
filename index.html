@@ -62,7 +62,14 @@
       <button type="button" data-sec="45">45</button>
       <button type="button" data-sec="60">60</button>
     </div>
-    <small>First shot after the break always gets 60 s.</small>
+  </label>
+
+  <label class="field">First shot after the break (seconds)
+    <div class="stepper">
+      <button type="button" data-step="-5" data-for="breakSec">−</button>
+      <input id="breakSec" type="number" min="5" max="600" inputmode="numeric">
+      <button type="button" data-step="5" data-for="breakSec">+</button>
+    </div>
   </label>
 
   <div class="field">Table size (for camera)
