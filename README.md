@@ -7,7 +7,7 @@
 3. Open it once from the home screen while online. After that it works with no signal.
 
 ## Start a match
-1. Enter both names, pick 8, 9 or 10-ball, set the race, the shot clock length and the time for the first shot after the break.
+1. Enter both names, pick 8, 9 or 10-ball, set the race, the shot clock length, the time for the first shot after the break, and the extension length.
 2. 10-ball only: pick whether an **early 10** wins the rack, or gets re-spotted and play goes on.
 3. Tap **Start match**. The first rack to set up is shown at the bottom.
 
@@ -22,9 +22,9 @@
 - Beeps: one when the clock starts, one at 10 s, one at 5, then every second, then the time-expired alarm.
 
 ## Extensions
-- Each player gets one extension per rack. It adds the shot-clock length to the time left (5 s left on a 30 s clock becomes 35 s).
+- Each player gets one extension per rack. It adds the extension length from setup to the time left (5 s left plus a 30 s extension becomes 35 s).
 - While the clock is running, tap **Extension: (name)** above the clock buttons. It greys out once used and comes back next rack.
-- Extension called but tapped late? A tap up to 3 s after the buzzer still counts. The time runs from the buzzer, so a tap 2 s late gives 28 s.
+- Extension called but tapped late? A tap up to 3 s after the buzzer still counts. The time runs from the buzzer, so a tap 2 s late on a 30 s extension gives 28 s.
 
 ## Shot clock by camera
 1. Clamp the phone at the side or corner of the table so the whole cloth is in view.

@@ -8,10 +8,12 @@ const LS = {
 };
 // time for the first shot after the break (set in setup, default 60)
 const breakSeconds = () => (M && M.setup.breakSec) || 60;
+// extension length (set in setup; a match started before this setting existed uses the shot clock length)
+const extSeconds = () => (M && M.setup.extSec) || C.dur;
 const EXT_GRACE_MS = 3000;   // an extension tapped this soon after the buzzer still counts
 
 // ================= state =================
-let setup = LS.get('setup', { p1: '', p2: '', game: 9, race: 5, clockSec: 45, breakSec: 60, tableFt: 9, early10: 1 });
+let setup = LS.get('setup', { p1: '', p2: '', game: 9, race: 5, clockSec: 45, breakSec: 60, extSec: 30, tableFt: 9, early10: 1 });
 let M = LS.get('match', null);   // { setup, wins, history, rackNo, rack, over }
 const C = { state: 'idle', dur: 45, endAt: 0, lastWhole: null, firstShot: true };
 let camOn = false, stream = null, detector = null, debugOn = false;
@@ -35,6 +37,7 @@ function initSetup() {
   $('#p1').value = setup.p1; $('#p2').value = setup.p2;
   $('#race').value = setup.race; $('#clockSec').value = setup.clockSec;
   $('#breakSec').value = setup.breakSec || 60;
+  $('#extSec').value = setup.extSec || setup.clockSec || 30;
   bindSeg('#gameSeg', 'game'); bindSeg('#tableSeg', 'tableFt'); bindSeg('#early10Seg', 'early10');
   refreshSetup();
   $$('.stepper button').forEach(b => b.addEventListener('click', () => {
@@ -52,6 +55,7 @@ function initSetup() {
     setup.race = Math.max(1, Number($('#race').value) || 1);
     setup.clockSec = Math.max(5, Number($('#clockSec').value) || 45);
     setup.breakSec = Math.max(5, Number($('#breakSec').value) || 60);
+    setup.extSec = Math.max(5, Number($('#extSec').value) || setup.clockSec);
     LS.set('setup', setup);
     newMatch();
   };
@@ -92,7 +96,7 @@ function renderMatch() {
 }
 
 // ================= extensions =================
-// One per player per rack. Adds the shot-clock length.
+// One per player per rack. Adds the extension length (setup) to the time left.
 function ext() { if (!M.ext) M.ext = { used: [false, false], anon: 0 }; return M.ext; }
 function extLeft() { const e = ext(); return 2 - e.used.filter(Boolean).length - e.anon; }
 function resetExt() { M.ext = { used: [false, false], anon: 0 }; saveMatch(); paintExt(); $('#extAsk').classList.add('hidden'); }
@@ -107,7 +111,7 @@ function canExtend() {
 function addExtensionTime() {
   C.late = C.state === 'expired';
   C.state = 'running';
-  C.endAt += C.dur * 1000;
+  C.endAt += extSeconds() * 1000;
   C.lastWhole = Math.max(0, Math.ceil((C.endAt - performance.now()) / 1000));
   C.extended = true;
   Sound.extension();
@@ -123,7 +127,7 @@ function useExtension(i) {
   if (extLeft() <= 0) { Sound.denied(); toast('No extensions left this rack'); return; }
   e.used[i] = true; saveMatch();
   addExtensionTime(); paintExt();
-  toast(`Extension: ${name} +${C.dur} s`);
+  toast(`Extension: ${name} +${extSeconds()} s`);
 }
 
 // hand waved over the table: give the time now, then ask whose it was
