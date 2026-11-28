@@ -558,11 +558,48 @@ function teachTap(p) {
 }
 
 // ================= misc =================
-let wakeLock = null;
+// ================= keep the screen on =================
+// From the moment the app opens (setup, table setup, match), not just during a match.
+// 1) Screen Wake Lock, where the phone allows it.
+// 2) Backup: a tiny silent looping video, which also keeps phones awake that refuse 1).
+// Phones drop both when the app is closed or switched away from, so ask again on
+// every tap and every time the app comes back on screen.
+let wakeLock = null, awakeVideo = null, awakeHow = 'none';
 async function keepAwake() {
-  try { if ('wakeLock' in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.onrelease = () => { wakeLock = null; }; } } catch (e) { /* ignore */ }
+  if (wakeLock) return;
+  if ('wakeLock' in navigator) {
+    try {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; if (awakeHow === 'lock') awakeHow = 'none'; });
+      awakeHow = 'lock';
+      if (awakeVideo) awakeVideo.pause();
+      return;
+    } catch (e) { /* refused (no tap yet, or not supported in this mode): use the backup */ }
+  }
+  startAwakeVideo();
 }
+function startAwakeVideo() {
+  if (!awakeVideo) {
+    const v = document.createElement('video');
+    v.muted = true; v.loop = true; v.playsInline = true;
+    v.setAttribute('muted', ''); v.setAttribute('playsinline', ''); v.setAttribute('aria-hidden', 'true');
+    v.style.cssText = 'position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:0.01;pointer-events:none;z-index:-1';
+    v.innerHTML = '<source src="keepawake.webm" type="video/webm"><source src="keepawake.mp4" type="video/mp4">';
+    document.body.appendChild(v);
+    awakeVideo = v;
+  }
+  if (awakeVideo.paused) awakeVideo.play().then(() => { if (!wakeLock) awakeHow = 'video'; }).catch(() => {});
+}
+['pointerdown', 'touchend', 'click'].forEach(ev =>
+  document.addEventListener(ev, () => { if (!wakeLock) keepAwake(); }, { passive: true, capture: true }));
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
+keepAwake();
+
+function paintAwakeInfo() {
+  $('#awakeInfo').textContent = awakeHow === 'none'
+    ? 'This phone may still let the screen go dark. Set your phone\'s Auto-Lock / Screen timeout to Never while playing.'
+    : 'Screen stays on while this app is open.';
+}
 
 let toastT = 0;
 function toast(msg) {
@@ -591,7 +628,7 @@ function init() {
     if (detector) { detector.feltTol = t.felt / 100; detector.motionK = t.motion; }
   };
   $('#tuneFelt').oninput = saveTune; $('#tuneMotion').oninput = saveTune;
-  $('#menuBtn').onclick = () => $('#menu').classList.remove('hidden');
+  $('#menuBtn').onclick = () => { paintAwakeInfo(); $('#menu').classList.remove('hidden'); };
   $('#mClose').onclick = () => $('#menu').classList.add('hidden');
   $('#menu').onclick = e => { if (e.target.id === 'menu') $('#menu').classList.add('hidden'); };
   $('#mUndo').onclick = () => { $('#menu').classList.add('hidden'); undo(); };
