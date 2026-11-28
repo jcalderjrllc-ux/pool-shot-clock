@@ -149,6 +149,7 @@
 
   <div class="rackbox">
     <div class="racklabel" id="rackLabel"></div>
+    <small>Tap the rack to see it big.</small>
     <svg id="rackSvg" viewBox="0 0 220 200" aria-label="Rack diagram"></svg>
   </div>
 </section>
@@ -210,6 +211,14 @@
     <button class="btn wide primary" data-i="1"></button>
     <button id="extAskSkip" class="btn wide ghost">Not sure</button>
   </div>
+</div>
+
+<!-- ============ BIG RACK PICTURE (each new rack) ============ -->
+<div id="rackBig" class="rackbig hidden">
+  <div id="rackBigTitle" class="rackbig-title"></div>
+  <div id="rackBigSub" class="rackbig-sub"></div>
+  <svg id="rackBigSvg" aria-label="Rack diagram"></svg>
+  <div class="rackbig-hint">Tap anywhere to close · closes by itself after the break</div>
 </div>
 
 <div id="toast" class="toast hidden"></div>

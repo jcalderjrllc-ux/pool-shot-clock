@@ -65,8 +65,19 @@ function newMatch() {
   M = { setup: { ...setup }, wins: [0, 0], history: [], rackNo: 1, rack: generateRack(setup.game), over: false };
   saveMatch();
   showMatch();
+  showRackBig();
 }
 function saveMatch() { LS.set('match', M); }
+
+// Big "rack it like this" picture: pops up for each new rack, closes on a tap
+// or by itself when the clock starts after the break.
+function showRackBig() {
+  $('#rackBigTitle').textContent = `Rack ${M.rackNo} — rack it like this`;
+  $('#rackBigSub').textContent = `${M.setup.game}-ball · ${M.setup.p1} ${M.wins[0]} – ${M.wins[1]} ${M.setup.p2}`;
+  drawRack($('#rackBigSvg'), M.rack);
+  $('#rackBig').classList.remove('hidden');
+}
+function hideRackBig() { $('#rackBig').classList.add('hidden'); }
 
 // ================= match screen =================
 function showMatch() {
@@ -177,7 +188,7 @@ function tapWinner(i) {
   M.rack = generateRack(M.setup.game);
   M.ext = null;
   saveMatch(); renderMatch();
-  toast(`${i ? M.setup.p2 : M.setup.p1} wins the rack — new rack shown`);
+  showRackBig();
 }
 
 function undo() {
@@ -200,6 +211,7 @@ function showWinner() {
 
 // ================= shot clock =================
 function startClock(seconds) {
+  hideRackBig();
   C.state = 'running';
   C.endAt = performance.now() + seconds * 1000;
   C.lastWhole = seconds;
@@ -632,7 +644,9 @@ function init() {
   $('#mClose').onclick = () => $('#menu').classList.add('hidden');
   $('#menu').onclick = e => { if (e.target.id === 'menu') $('#menu').classList.add('hidden'); };
   $('#mUndo').onclick = () => { $('#menu').classList.add('hidden'); undo(); };
-  $('#mNewRack').onclick = () => { $('#menu').classList.add('hidden'); M.rack = generateRack(M.setup.game); M.ext = null; saveMatch(); renderMatch(); };
+  $('#mNewRack').onclick = () => { $('#menu').classList.add('hidden'); M.rack = generateRack(M.setup.game); M.ext = null; saveMatch(); renderMatch(); showRackBig(); };
+  $('#rackBig').onclick = hideRackBig;
+  $('#rackSvg').onclick = showRackBig;
   $$('#extRow button').forEach(b => b.addEventListener('click', () => useExtension(Number(b.dataset.i))));
   $$('#extAsk button[data-i]').forEach(b => b.addEventListener('click', () => claimCameraExtension(Number(b.dataset.i))));
   $('#extAskSkip').onclick = () => $('#extAsk').classList.add('hidden');
