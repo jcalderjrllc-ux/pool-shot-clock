@@ -130,7 +130,7 @@
 
   <div class="camrow">
     <button id="btnCam" class="btn">Camera: off</button>
-    <button id="btnCalib" class="btn hidden">Calibrate table</button>
+    <button id="btnCalib" class="btn hidden">Find table again</button>
     <button id="btnDebug" class="btn hidden small ghost">Debug</button>
   </div>
 
@@ -162,17 +162,12 @@
   </div>
   <div class="calibbar">
     <div id="calibMsg"></div>
-    <label id="zoomBox" class="zoombox hidden">Camera zoom — make the table fill the picture first
-      <input id="camZoom" type="range">
-    </label>
-    <canvas id="warpPreview"></canvas>
-    <div class="calibbtns" id="cornerBtns">
-      <button id="calReset" class="btn">Find table</button>
-      <button id="calSwap" class="btn">Rotate</button>
+    <div class="calibbtns two" id="cornerBtns">
+      <button id="calReset" class="btn">Find again</button>
       <button id="calCancel" class="btn ghost">Cancel</button>
-      <button id="calDone" class="btn primary">Save</button>
+      <button id="calDone" class="btn primary hidden">Save</button>
     </div>
-    <small id="cornerHint">Clear people off the table before Save — it learns the cloth color. The preview below should show the table with its long side left-to-right; if not, tap Rotate.</small>
+    <small id="cornerHint">Everything here is automatic. Keep people off the table for a moment while it saves — it learns the cloth color.</small>
     <div class="calibbtns hidden" id="teachBtns">
       <button id="teachClear" class="btn">Clear</button>
       <button id="teachBack" class="btn ghost">Back</button>
@@ -224,8 +219,6 @@
   <svg id="rackBigSvg" aria-label="Rack diagram"></svg>
   <div class="rackbig-hint">Tap anywhere to close · closes by itself after the break</div>
 </div>
-
-<canvas id="loupe" class="loupe hidden"></canvas>
 
 <div id="toast" class="toast hidden"></div>
 

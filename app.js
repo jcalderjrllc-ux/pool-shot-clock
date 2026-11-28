@@ -424,10 +424,10 @@ function openCalibration(mode = 'corners') {
   v.play().catch(() => {});
   $('#calib').classList.remove('hidden');
   setCalMode(mode);
-  setupZoom();
   if (detector) detector.stop();
-  // first time (no saved corners): find the table by itself as soon as the camera has a picture
-  if (mode === 'corners' && cal.pts.length !== 4) {
+  // find the table by itself as soon as the camera has a picture
+  if (mode === 'corners') {
+    cal.pts = []; cal.found = null;
     const tryFind = (n = 0) => { if (v.videoWidth) autoSetup(); else if (n < 40) setTimeout(() => tryFind(n + 1), 100); };
     setTimeout(tryFind, 300);
   }
@@ -436,6 +436,7 @@ function openCalibration(mode = 'corners') {
 }
 function closeCalibration() {
   cancelCountdown();
+  clearTimeout(cal.retryT);
   cancelAnimationFrame(cal.raf);
   $('#calib').classList.add('hidden');
   if (detector && detector.calib && detector.calib.felt && camOn) detector.start();
@@ -488,82 +489,17 @@ function drawCalib() {
     ctx.fillStyle = 'rgba(47,208,122,0.18)'; ctx.strokeStyle = '#2fd07a'; ctx.lineWidth = 2;
     ctx.beginPath(); o.forEach((p, i) => { const [x, y] = P(p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
     ctx.closePath(); ctx.fill(); ctx.stroke();
-    // mark the "top" (long) edge of the warped view
-    const [ax, ay] = P(o[0]), [bx, by] = P(o[1]);
-    ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
   }
-  cal.pts.forEach((p, i) => {
-    const [x, y] = P(p);
-    ctx.fillStyle = '#ffd23f'; ctx.beginPath(); ctx.arc(x, y, 10, 0, 7); ctx.fill();
-    ctx.fillStyle = '#000'; ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'center'; ctx.fillText(i + 1, x, y + 4);
-  });
   $('#calibMsg').textContent = cal.countdown > 0
-    ? `Found the table — saving by itself in ${cal.countdown}…  (touch the screen to adjust it instead)`
-      + (cal.tooFar ? ' The table is small in the picture: closer and higher works best.' : '')
+    ? `Found the table — saving in ${cal.countdown}…`
+      + (cal.tooFar ? ' (The table is small in the picture: closer and higher works best.)' : '')
     : cal.zooming ? 'Zooming in on the table…'
-    : cal.pts.length < 4
-    ? (cal.found === false
-      ? `Couldn't find the table — point the camera so the whole table is in view and tap Find table, or tap its 4 corners (${cal.pts.length}/4)`
-      : `Tap the 4 corners of the playing cloth — where the cushions meet at each corner pocket (${cal.pts.length}/4)`)
-    : cal.found
-      ? 'Found the table. Check the outline sits on the cloth (drag a dot to fix it), then Save.'
-      : 'Drag a dot to adjust it. Then Save.';
-  // warped preview (cleared when there's no outline, so it never shows an old one)
-  if (!o) { const pc = $('#warpPreview'); pc.getContext('2d').clearRect(0, 0, pc.width, pc.height); }
-  if (o && detector) {
-    const savedCal = detector.calib;
-    detector.calib = { corners: o };
-    detector.map = null;
-    if (detector.grab()) {
-      const pc = $('#warpPreview');
-      if (pc.width !== detector.W) { pc.width = detector.W; pc.height = detector.H; }
-      const pctx = pc.getContext('2d');
-      const img = pctx.createImageData(detector.W, detector.H);
-      for (let i = 0; i < detector.N; i++) { img.data[i * 4] = detector.R[i]; img.data[i * 4 + 1] = detector.G[i]; img.data[i * 4 + 2] = detector.B[i]; img.data[i * 4 + 3] = 255; }
-      pctx.putImageData(img, 0, 0);
-    }
-    detector.calib = savedCal;
-    detector.map = null;
-  }
+    : cal.found === false ? 'Looking for the table… point the camera so the whole table is in view. It keeps trying by itself.'
+    : 'Looking for the table…';
 }
 
-// Magnifier: a 4x close-up of the camera picture around the dot being placed,
-// shown above the finger (below it near the top of the screen).
-function showLoupe(e) {
-  const L = $('#loupe'), v = $('#calibVideo');
-  const dot = cal.pts[cal.drag];
-  if (!dot || !v.videoWidth) return;
-  const size = 160, zoom = 4;
-  if (L.width !== size * devicePixelRatio) { L.width = L.height = size * devicePixelRatio; }
-  const ctx = L.getContext('2d');
-  const vr = videoContentRect();
-  const pxPerVideo = vr.w / v.videoWidth;                 // screen px per camera px
-  const srcSize = size / zoom / pxPerVideo;               // camera px shown in the loupe
-  const vx = dot.x * v.videoWidth, vy = dot.y * v.videoHeight;
-  ctx.save();
-  ctx.scale(devicePixelRatio, devicePixelRatio);
-  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, size, size);
-  ctx.drawImage(v, vx - srcSize / 2, vy - srcSize / 2, srcSize, srcSize, 0, 0, size, size);
-  ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 1.5;
-  ctx.beginPath(); ctx.moveTo(size / 2, 0); ctx.lineTo(size / 2, size); ctx.moveTo(0, size / 2); ctx.lineTo(size, size / 2); ctx.stroke();
-  ctx.beginPath(); ctx.arc(size / 2, size / 2, 6, 0, 7); ctx.stroke();
-  ctx.restore();
-  const top = e.clientY - size - 60 > 10 ? e.clientY - size - 60 : e.clientY + 60;
-  L.style.left = Math.min(window.innerWidth - size - 8, Math.max(8, e.clientX - size / 2)) + 'px';
-  L.style.top = top + 'px';
-  L.classList.remove('hidden');
-}
-
-// Camera zoom (phones that allow it): fill the picture with the table before marking corners.
+// Camera zoom (phones that allow it): used automatically to fill the picture with the table.
 function camTrack() { return stream && stream.getVideoTracks()[0]; }
-function setupZoom() {
-  const t = camTrack(), box = $('#zoomBox'), sl = $('#camZoom');
-  const caps = t && t.getCapabilities ? t.getCapabilities() : {};
-  if (!caps.zoom || caps.zoom.max <= caps.zoom.min) { box.classList.add('hidden'); return; }
-  sl.min = caps.zoom.min; sl.max = Math.min(caps.zoom.max, 4); sl.step = caps.zoom.step || 0.1;
-  sl.value = (t.getSettings().zoom) || caps.zoom.min;
-  box.classList.remove('hidden');
-}
 function applyZoom(z) {
   const t = camTrack();
   if (!t || !z) return Promise.resolve();
@@ -599,14 +535,17 @@ async function autoSetup() {
       if (want > cur * 1.15) {
         cal.zooming = true; cal.pts = [];
         await applyZoom(want);
-        $('#camZoom').value = want;
         await wait(900);
         cal.zooming = false;
         findTableNow();
       }
     }
   }
-  if (!cal.found) return;
+  if (!cal.found) {
+    clearTimeout(cal.retryT);
+    if (cal.mode === 'corners' && !$('#calib').classList.contains('hidden')) cal.retryT = setTimeout(autoSetup, 2500);
+    return;
+  }
   cal.tooFar = spanOf(cal.pts) < 0.3;
   startCountdown();
 }
@@ -640,45 +579,13 @@ function calPointer(e) {
 }
 function initCalibration() {
   const c = $('#calibCanvas');
-  // A dot follows the finger's MOVEMENT (not its position), so the finger can sit beside
-  // the dot instead of covering it. The magnifier shows the area under the dot.
-  c.addEventListener('pointerdown', e => {
-    if (cal.mode === 'teach') { teachTap(calPointer(e)); return; }
-    const p = calPointer(e), vr = videoContentRect();
-    cal.drag = cal.pts.findIndex(q => Math.hypot((q.x - p.x) * vr.w, (q.y - p.y) * vr.h) < 40);
-    if (cal.drag < 0 && cal.pts.length < 4) { cal.pts.push(p); cal.drag = cal.pts.length - 1; if (cal.pts.length === 4) autoRotate(); }
-    if (cal.drag >= 0) { cal.dragFrom = p; cal.dotFrom = { ...cal.pts[cal.drag] }; showLoupe(e); }
-    c.setPointerCapture(e.pointerId);
-  });
-  c.addEventListener('pointermove', e => {
-    if (cal.drag < 0) return;
-    const p = calPointer(e);
-    cal.pts[cal.drag] = {
-      x: Math.min(1, Math.max(0, cal.dotFrom.x + (p.x - cal.dragFrom.x))),
-      y: Math.min(1, Math.max(0, cal.dotFrom.y + (p.y - cal.dragFrom.y))),
-    };
-    showLoupe(e);
-  });
-  const endDrag = () => { cal.drag = -1; $('#loupe').classList.add('hidden'); };
-  c.addEventListener('pointerup', endDrag);
-  c.addEventListener('pointercancel', endDrag);
-  $('#calReset').onclick = autoSetup;
-  // any touch on the setup screen means "I'll adjust it": stop the automatic save
-  $('#calib').addEventListener('pointerdown', cancelCountdown, { capture: true });
-  // Zooming changes the whole picture, so the outline is redone: the table is found again
-  // by itself half a second after the slider stops moving.
-  let zoomT = 0;
-  $('#camZoom').oninput = e => {
-    applyZoom(e.target.value);
-    cal.pts = []; cal.found = null; cal.zooming = true;
-    clearTimeout(zoomT);
-    zoomT = setTimeout(() => { cal.zooming = false; findTableNow(); }, 600);
-  };
-  $('#calSwap').onclick = () => { cal.rot = (cal.rot + 1) % 4; cal.rotManual = true; };
+  // Setup is automatic: touches on the picture only matter in the optional ball teaching.
+  c.addEventListener('pointerdown', e => { if (cal.mode === 'teach') teachTap(calPointer(e)); });
+  $('#calReset').onclick = () => { cal.pts = []; cal.found = null; autoSetup(); };
   $('#calCancel').onclick = closeCalibration;
   $('#calDone').onclick = () => {
     const o = orderedCorners();
-    if (!o) { toast('Tap all 4 corners first'); return; }
+    if (!o) return;
     const old = LS.get('calib', null);
     const cv = $('#calibVideo');
     const t = camTrack(), zoom = t && t.getSettings ? t.getSettings().zoom : undefined;
@@ -704,7 +611,6 @@ function setCalMode(mode) {
   const teach = mode === 'teach';
   $('#cornerBtns').classList.toggle('hidden', teach);
   $('#cornerHint').classList.toggle('hidden', teach);
-  $('#warpPreview').classList.toggle('hidden', teach);
   $('#teachBtns').classList.toggle('hidden', !teach);
   if (teach) {
     const m = moneyBall();

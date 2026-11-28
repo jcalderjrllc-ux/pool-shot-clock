@@ -29,14 +29,12 @@
 
 ## Shot clock by camera
 1. Clamp the phone at the side or corner of the table so the whole cloth is in view.
-2. Tap **Camera: on**. The first time, it walks you through table setup:
-   - The app finds the table by itself, zooms in on it (if your phone allows), and saves after a 3-second countdown. Nothing to tap. If the outline is off, touch the screen during the countdown and drag a corner (a magnifier shows exactly where it is), or tap **Find table** to try again. Tap **Rotate** until the small preview shows the table long side left-to-right. With nobody leaning on the table, tap **Save**.
-   That's all: the table is saved.
-   - Optional, for TV or colored ball sets: **Menu → Teach balls**, then tap the cue ball and the money ball on the screen. Without it, the app goes by standard ball colors, and with other sets the rack ends when you tap **Won rack** or **Rack over**.
+2. Tap **Camera: on**. The app finds the table by itself, zooms in on it (if your phone allows), and saves after a 3-second countdown. Nothing to tap — keep people off the table for that moment. If the table isn't in view, it says so and keeps trying.
+   - Optional, for TV or colored ball sets: **Menu → Teach balls**. Without it, the app goes by standard ball colors, and with other sets the rack ends when you tap **Won rack** or **Rack over**.
 3. From then on:
    - The clock waits for the break, then gives the after-break time once the balls stop.
    - Every time the balls stop and nobody is blocking the view, the clock starts at full time.
    - If the balls move, the clock cancels and restarts at full time when they stop again.
    - When the rack ends (the 8 in 8-ball, the 9 in 9-ball, the 10 in 10-ball if early 10 counts, or every object ball gone), the clock stops and waits for the next break.
    - **Rack over** does the same thing by hand.
-4. If the phone moves, you switch ball sets, or you switch games, tap **Calibrate table** and go through the steps again.
+4. If the phone gets nudged, the app lines the outline back up by itself. If you move it to a new spot, tap **Find table again**.
