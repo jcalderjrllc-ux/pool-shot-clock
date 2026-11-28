@@ -569,7 +569,6 @@ function init() {
   $$('.player .btn.win').forEach(b => b.addEventListener('click', () => tapWinner(Number(b.closest('.player').dataset.i))));
   $('#clockBox').onclick = manualStart;
   $('#btnStart').onclick = manualStart;
-  $('#btnBreak').onclick = () => { Sound.unlock(); if (!M.over) startClock(BREAK_SECONDS); };
   $('#btnStop').onclick = () => { toWaiting(); };
   $('#btnRackOver').onclick = () => toIdle(true);
   $('#btnCam').onclick = toggleCamera;

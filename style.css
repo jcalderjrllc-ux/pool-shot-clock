@@ -73,7 +73,7 @@ small { color: var(--muted); display: block; margin-top: 6px; font-size: 13px; }
 .clock.idle #clockNum, .clock.waiting #clockNum { color: #5c7d71; }
 @keyframes flash { 50% { background: #7a0d0d; } }
 
-.controls { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.controls { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
 .camrow { display: flex; gap: 8px; margin-top: 8px; }
 .camrow .btn { flex: 1; }
 

@@ -18,7 +18,7 @@
 
 ## Shot clock by tap (no camera)
 - Tap the big clock (or **Start**) when a shot begins. The first shot after the break always gets 60 s.
-- Tap again for the next shot. **Break shot (60)** forces 60 s. **Stop** pauses until the next tap.
+- Tap again for the next shot. **Stop** pauses until the next tap.
 - Beeps: one when the clock starts, one at 10 s, one at 5, then every second, then the time-expired alarm.
 
 ## Extensions
