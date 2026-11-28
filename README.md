@@ -30,7 +30,7 @@
 ## Shot clock by camera
 1. Clamp the phone at the side or corner of the table so the whole cloth is in view.
 2. Tap **Camera: on**. The first time, it walks you through table setup:
-   - **Step 1:** on the live picture, tap the 4 corners of the playing cloth, where the cushions meet at each corner pocket. Tap **Rotate** until the small preview shows the table long side left-to-right. With nobody leaning on the table, tap **Next**.
+   - **Step 1:** if a **Camera zoom** slider shows, slide it until the table fills the picture. Then tap the 4 corners of the playing cloth, where the cushions meet at each corner pocket. While your finger is down, a magnifier shows exactly where the dot is; slide your finger to move the dot into the corner. Tap **Rotate** until the small preview shows the table long side left-to-right. With nobody leaning on the table, tap **Next**.
    - **Step 2:** tap the cue ball on the screen, then **Next**.
    - **Step 3:** tap the money ball (the 8, 9 or 10, matching the game). Roll it so its other side shows and tap it again; 2 or 3 taps is best. Tap **Done**.
    This teaches the app your ball set, so any set works (standard, TV balls, colored sets).

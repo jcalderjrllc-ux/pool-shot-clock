@@ -140,5 +140,10 @@ small { color: var(--muted); display: block; margin-top: 6px; font-size: 13px; }
 .btn:disabled { opacity: 0.4; }
 #extAsk .btn:disabled { display: none; }
 
+.zoombox { display: block; font-size: 14px; color: var(--muted); margin: 4px 0 6px; }
+.zoombox input { width: 100%; }
+.loupe { position: fixed; width: 160px; height: 160px; border-radius: 50%; border: 3px solid #ffd23f;
+  z-index: 50; pointer-events: none; box-shadow: 0 6px 24px rgba(0,0,0,0.6); }
+
 /* on the table-setup screen, show messages at the top so they don't cover the instructions */
 #calib:not(.hidden) ~ .toast { bottom: auto; top: calc(16px + env(safe-area-inset-top)); }

@@ -19,7 +19,7 @@ const EDGE = 5;
 class BallDetector {
   constructor(video) {
     this.video = video;
-    this.W = 320; this.H = 160; this.N = this.W * this.H;
+    this.W = 400; this.H = 200; this.N = this.W * this.H;
     const N = this.N;
     this.cap = document.createElement('canvas');
     this.cctx = this.cap.getContext('2d', { willReadFrequently: true });
@@ -129,32 +129,43 @@ class BallDetector {
     this.reset();
   }
 
+  // Homographies work in full camera pixels (vw x vh). Only the box around the table
+  // is copied out each frame, at full camera detail (capped at 1000 px), so a table
+  // that fills only part of a wide camera picture still gets every pixel the camera has.
   ensureCapture() {
     const vw = this.video.videoWidth || this.video.width, vh = this.video.videoHeight || this.video.height;
-    if (!vw || !vh) return false;
-    const cw = 480, ch = Math.round(480 * vh / vw);
-    if (this.cap.width !== cw || this.cap.height !== ch || !this.map) {
-      this.cap.width = cw; this.cap.height = ch;
-      if (!this.calib) return false;
-      const src = this.calib.corners.map(p => ({ x: p.x * cw, y: p.y * ch }));
-      const dst = [{ x: 0, y: 0 }, { x: this.W, y: 0 }, { x: this.W, y: this.H }, { x: 0, y: this.H }];
-      this.H8 = BallDetector.solveHomography(src, dst);
-      this.Hinv = BallDetector.solveHomography(dst, src);   // camera picture -> table
-      this.map = new Int32Array(this.N);
-      for (let y = 0; y < this.H; y++) for (let x = 0; x < this.W; x++) {
-        const p = BallDetector.project(this.H8, x + 0.5, y + 0.5);
-        const sx = Math.min(cw - 1, Math.max(0, Math.round(p.x)));
-        const sy = Math.min(ch - 1, Math.max(0, Math.round(p.y)));
-        this.map[y * this.W + x] = sy * cw + sx;
-      }
+    if (!vw || !vh || !this.calib) return false;
+    if (this.map && this.vw === vw && this.vh === vh) return true;
+    this.vw = vw; this.vh = vh;
+    const src = this.calib.corners.map(p => ({ x: p.x * vw, y: p.y * vh }));
+    const dst = [{ x: 0, y: 0 }, { x: this.W, y: 0 }, { x: this.W, y: this.H }, { x: 0, y: this.H }];
+    this.H8 = BallDetector.solveHomography(src, dst);
+    this.Hinv = BallDetector.solveHomography(dst, src);   // camera picture -> table
+    const m = 0.02 * Math.max(vw, vh);
+    const x0 = Math.max(0, Math.floor(Math.min(...src.map(p => p.x)) - m));
+    const y0 = Math.max(0, Math.floor(Math.min(...src.map(p => p.y)) - m));
+    const x1 = Math.min(vw, Math.ceil(Math.max(...src.map(p => p.x)) + m));
+    const y1 = Math.min(vh, Math.ceil(Math.max(...src.map(p => p.y)) + m));
+    const bw = Math.max(1, x1 - x0), bh = Math.max(1, y1 - y0);
+    const k = Math.min(1, 1000 / Math.max(bw, bh));
+    this.crop = { x: x0, y: y0, w: bw, h: bh, k };
+    const cw = Math.max(1, Math.round(bw * k)), ch = Math.max(1, Math.round(bh * k));
+    this.cap.width = cw; this.cap.height = ch;
+    this.map = new Int32Array(this.N);
+    for (let y = 0; y < this.H; y++) for (let x = 0; x < this.W; x++) {
+      const p = BallDetector.project(this.H8, x + 0.5, y + 0.5);
+      const sx = Math.min(cw - 1, Math.max(0, Math.round((p.x - x0) * k)));
+      const sy = Math.min(ch - 1, Math.max(0, Math.round((p.y - y0) * k)));
+      this.map[y * this.W + x] = sy * cw + sx;
     }
-    return !!this.map;
+    return true;
   }
 
   grab() {
     if (!this.ensureCapture()) return false;
     const { cap, cctx } = this;
-    cctx.drawImage(this.video, 0, 0, cap.width, cap.height);
+    const c = this.crop;
+    cctx.drawImage(this.video, c.x, c.y, c.w, c.h, 0, 0, cap.width, cap.height);
     const data = cctx.getImageData(0, 0, cap.width, cap.height).data;
     const { map, cr, cg, lum, R, G, B, N } = this;
     for (let i = 0; i < N; i++) {
@@ -216,7 +227,7 @@ class BallDetector {
     if (!this.calib || !this.calib.felt || !this.grab()) return;
     // Phone turned (upright <-> sideways) since the table was marked? Then the marked
     // corners point at the wrong part of the picture.
-    const aspect = this.cap.width / this.cap.height;
+    const aspect = this.vw / this.vh;
     if (this.calib.aspect && Math.abs(aspect - this.calib.aspect) / this.calib.aspect > 0.08) {
       this.setLost('turned');
       return;
@@ -520,7 +531,7 @@ class BallDetector {
   sampleAt(nx, ny) {
     if (!this.grab()) return null;
     this.computeMask(); this.findComponents(); this.classify();
-    const p = BallDetector.project(this.Hinv, nx * this.cap.width, ny * this.cap.height);
+    const p = BallDetector.project(this.Hinv, nx * this.vw, ny * this.vh);
     let best = null, bd = this.diam * 2;
     for (const c of this.balls) {
       const d = Math.hypot(c.cx - p.x, c.cy - p.y);
@@ -655,7 +666,7 @@ class BallDetector {
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, cw, ch);
     if (!this.calib || !this.H8) return;
-    const sx = cw / this.cap.width, sy = ch / this.cap.height;
+    const sx = cw / this.vw, sy = ch / this.vh;
     const P = (u, v) => { const p = BallDetector.project(this.H8, u, v); return [p.x * sx, p.y * sy]; };
     ctx.lineWidth = 2 * devicePixelRatio;
     ctx.strokeStyle = this.lost ? '#ff3b3b' : this.visible ? '#2fd07a' : '#ff7a45';

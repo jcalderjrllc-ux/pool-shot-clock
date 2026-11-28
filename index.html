@@ -162,6 +162,9 @@
   </div>
   <div class="calibbar">
     <div id="calibMsg"></div>
+    <label id="zoomBox" class="zoombox hidden">Camera zoom — make the table fill the picture first
+      <input id="camZoom" type="range">
+    </label>
     <canvas id="warpPreview"></canvas>
     <div class="calibbtns" id="cornerBtns">
       <button id="calReset" class="btn">Reset</button>
@@ -220,6 +223,8 @@
   <svg id="rackBigSvg" aria-label="Rack diagram"></svg>
   <div class="rackbig-hint">Tap anywhere to close · closes by itself after the break</div>
 </div>
+
+<canvas id="loupe" class="loupe hidden"></canvas>
 
 <div id="toast" class="toast hidden"></div>
 

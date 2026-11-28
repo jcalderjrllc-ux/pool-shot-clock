@@ -303,7 +303,8 @@ async function toggleCamera() {
   $('#btnDebug').classList.remove('hidden');
   $('#btnCam').textContent = 'Camera: on';
   const calib = LS.get('calib', null);
-  if (calib && calib.felt) { detector.setCalibration(calib); detector.start(); }
+  // table setups saved before the detail upgrade (v2) don't fit the new image size
+  if (calib && calib.felt && calib.v === CALIB_VERSION) { await applyZoom(calib.zoom); detector.setCalibration(calib); detector.start(); }
   else openCalibration();
   if (C.state === 'running' || C.state === 'expired') { /* keep running */ } else if (C.state !== 'idle') toWaiting();
   paintClock();
@@ -313,7 +314,7 @@ function getStream() {
   if (window.SIM) return Promise.resolve(window.SIM.stream());
   return navigator.mediaDevices.getUserMedia({
     audio: false,
-    video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+    video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
   });
 }
 
@@ -370,6 +371,7 @@ function onDetector(type, snap) {
 }
 
 let lastInfo = 0, wasLost = false;
+const CALIB_VERSION = 2;
 const LOST_MSG = {
   turned: 'The phone was turned since the table was marked. Turn it back, or tap Calibrate table.',
   moved: "Can't find the table where it was marked. Point the phone at the table, or tap Calibrate table.",
@@ -414,6 +416,7 @@ function openCalibration() {
   v.play().catch(() => {});
   $('#calib').classList.remove('hidden');
   setCalMode('corners');
+  setupZoom();
   if (detector) detector.stop();
   const loop = () => { drawCalib(); cal.raf = requestAnimationFrame(loop); };
   cal.raf = requestAnimationFrame(loop);
@@ -501,6 +504,49 @@ function drawCalib() {
   }
 }
 
+// Magnifier: a 4x close-up of the camera picture around the dot being placed,
+// shown above the finger (below it near the top of the screen).
+function showLoupe(e) {
+  const L = $('#loupe'), v = $('#calibVideo');
+  const dot = cal.pts[cal.drag];
+  if (!dot || !v.videoWidth) return;
+  const size = 160, zoom = 4;
+  if (L.width !== size * devicePixelRatio) { L.width = L.height = size * devicePixelRatio; }
+  const ctx = L.getContext('2d');
+  const vr = videoContentRect();
+  const pxPerVideo = vr.w / v.videoWidth;                 // screen px per camera px
+  const srcSize = size / zoom / pxPerVideo;               // camera px shown in the loupe
+  const vx = dot.x * v.videoWidth, vy = dot.y * v.videoHeight;
+  ctx.save();
+  ctx.scale(devicePixelRatio, devicePixelRatio);
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, size, size);
+  ctx.drawImage(v, vx - srcSize / 2, vy - srcSize / 2, srcSize, srcSize, 0, 0, size, size);
+  ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(size / 2, 0); ctx.lineTo(size / 2, size); ctx.moveTo(0, size / 2); ctx.lineTo(size, size / 2); ctx.stroke();
+  ctx.beginPath(); ctx.arc(size / 2, size / 2, 6, 0, 7); ctx.stroke();
+  ctx.restore();
+  const top = e.clientY - size - 60 > 10 ? e.clientY - size - 60 : e.clientY + 60;
+  L.style.left = Math.min(window.innerWidth - size - 8, Math.max(8, e.clientX - size / 2)) + 'px';
+  L.style.top = top + 'px';
+  L.classList.remove('hidden');
+}
+
+// Camera zoom (phones that allow it): fill the picture with the table before marking corners.
+function camTrack() { return stream && stream.getVideoTracks()[0]; }
+function setupZoom() {
+  const t = camTrack(), box = $('#zoomBox'), sl = $('#camZoom');
+  const caps = t && t.getCapabilities ? t.getCapabilities() : {};
+  if (!caps.zoom || caps.zoom.max <= caps.zoom.min) { box.classList.add('hidden'); return; }
+  sl.min = caps.zoom.min; sl.max = Math.min(caps.zoom.max, 4); sl.step = caps.zoom.step || 0.1;
+  sl.value = (t.getSettings().zoom) || caps.zoom.min;
+  box.classList.remove('hidden');
+}
+function applyZoom(z) {
+  const t = camTrack();
+  if (!t || !z) return Promise.resolve();
+  return t.applyConstraints({ advanced: [{ zoom: Number(z) }] }).catch(() => {});
+}
+
 function calPointer(e) {
   const c = $('#calibCanvas'), r = c.getBoundingClientRect(), vr = videoContentRect();
   const x = (e.clientX - r.left - vr.x) / vr.w, y = (e.clientY - r.top - vr.y) / vr.h;
@@ -508,16 +554,33 @@ function calPointer(e) {
 }
 function initCalibration() {
   const c = $('#calibCanvas');
+  // A dot follows the finger's MOVEMENT (not its position), so the finger can sit beside
+  // the dot instead of covering it. The magnifier shows the area under the dot.
   c.addEventListener('pointerdown', e => {
     if (cal.mode === 'teach') { teachTap(calPointer(e)); return; }
     const p = calPointer(e), vr = videoContentRect();
-    cal.drag = cal.pts.findIndex(q => Math.hypot((q.x - p.x) * vr.w, (q.y - p.y) * vr.h) < 32);
+    cal.drag = cal.pts.findIndex(q => Math.hypot((q.x - p.x) * vr.w, (q.y - p.y) * vr.h) < 40);
     if (cal.drag < 0 && cal.pts.length < 4) { cal.pts.push(p); cal.drag = cal.pts.length - 1; }
+    if (cal.drag >= 0) { cal.dragFrom = p; cal.dotFrom = { ...cal.pts[cal.drag] }; showLoupe(e); }
     c.setPointerCapture(e.pointerId);
   });
-  c.addEventListener('pointermove', e => { if (cal.drag >= 0) cal.pts[cal.drag] = calPointer(e); });
-  c.addEventListener('pointerup', () => { cal.drag = -1; });
+  c.addEventListener('pointermove', e => {
+    if (cal.drag < 0) return;
+    const p = calPointer(e);
+    cal.pts[cal.drag] = {
+      x: Math.min(1, Math.max(0, cal.dotFrom.x + (p.x - cal.dragFrom.x))),
+      y: Math.min(1, Math.max(0, cal.dotFrom.y + (p.y - cal.dragFrom.y))),
+    };
+    showLoupe(e);
+  });
+  const endDrag = () => { cal.drag = -1; $('#loupe').classList.add('hidden'); };
+  c.addEventListener('pointerup', endDrag);
+  c.addEventListener('pointercancel', endDrag);
   $('#calReset').onclick = () => { cal.pts = []; };
+  $('#camZoom').oninput = e => {
+    applyZoom(e.target.value);
+    if (cal.pts.length) { cal.pts = []; toast('Zoom changed — tap the corners again'); }
+  };
   $('#calSwap').onclick = () => { cal.rot = (cal.rot + 1) % 4; };
   $('#calCancel').onclick = closeCalibration;
   $('#calDone').onclick = () => {
@@ -525,7 +588,8 @@ function initCalibration() {
     if (!o) { toast('Tap all 4 corners first'); return; }
     const old = LS.get('calib', null);
     const cv = $('#calibVideo');
-    detector.setCalibration({ corners: o, raw: cal.pts, rot: cal.rot, aspect: cv.videoWidth / cv.videoHeight, balls: (old && old.balls) || {} });
+    const t = camTrack(), zoom = t && t.getSettings ? t.getSettings().zoom : undefined;
+    detector.setCalibration({ corners: o, raw: cal.pts, rot: cal.rot, aspect: cv.videoWidth / cv.videoHeight, zoom, v: CALIB_VERSION, balls: (old && old.balls) || {} });
     const felt = detector.learnFelt();
     if (!felt) { toast('No camera frame yet — try again'); return; }
     LS.set('calib', detector.calib);
