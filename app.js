@@ -257,12 +257,12 @@ function paintClock() {
     case 'expired': n = 0; msg = 'TIME'; break;
     case 'waiting':
       n = nextDuration();
-      msg = camOn ? (detector && !detector.visible ? 'Waiting for a clear view of the balls' : 'Waiting for balls to stop')
+      msg = camOn ? (detector && detector.lost ? "Camera can't find the table" : detector && !detector.visible ? 'Waiting for a clear view of the balls' : 'Waiting for balls to stop')
         : 'Tap to start';
       break;
     default:
       n = breakSeconds();
-      msg = camOn ? 'Waiting for the break' : `Tap after the break (${breakSeconds()} s)`;
+      msg = camOn ? (detector && detector.lost ? "Camera can't find the table" : 'Waiting for the break') : `Tap after the break (${breakSeconds()} s)`;
   }
   num.textContent = n;
   st.textContent = msg;
@@ -369,7 +369,11 @@ function onDetector(type, snap) {
   if (C.state === 'waiting') startClock(nextDuration());
 }
 
-let lastInfo = 0;
+let lastInfo = 0, wasLost = false;
+const LOST_MSG = {
+  turned: 'The phone was turned since the table was marked. Turn it back, or tap Calibrate table.',
+  moved: "Can't find the table where it was marked. Point the phone at the table, or tap Calibrate table.",
+};
 function onDetectorFrame() {
   const now = performance.now();
   detector.drawOverlay($('#camOverlay'));
@@ -377,6 +381,14 @@ function onDetectorFrame() {
   if (now - lastInfo < 250) return;
   lastInfo = now;
   const d = detector;
+  if (d.lost) {
+    if (!wasLost) { Sound.denied(); toast(LOST_MSG[d.lost]); }
+    wasLost = true;
+    $('#camInfo').innerHTML = `<span><b class="bad">${LOST_MSG[d.lost]}</b></span>`;
+    paintClock();
+    return;
+  }
+  if (wasLost) { wasLost = false; paintClock(); }
   const money = moneyBall();
   const moneyTxt = money ? ` · ${money} ball: <b class="${d.balls.length && d.phase === 'still' && d.snapshot().has(money) ? 'ok' : ''}">${track.moneySeen >= 2 ? 'tracked' : 'looking'}</b>` : '';
   $('#camInfo').innerHTML =
@@ -512,7 +524,8 @@ function initCalibration() {
     const o = orderedCorners();
     if (!o) { toast('Tap all 4 corners first'); return; }
     const old = LS.get('calib', null);
-    detector.setCalibration({ corners: o, raw: cal.pts, rot: cal.rot, balls: (old && old.balls) || {} });
+    const cv = $('#calibVideo');
+    detector.setCalibration({ corners: o, raw: cal.pts, rot: cal.rot, aspect: cv.videoWidth / cv.videoHeight, balls: (old && old.balls) || {} });
     const felt = detector.learnFelt();
     if (!felt) { toast('No camera frame yet — try again'); return; }
     LS.set('calib', detector.calib);

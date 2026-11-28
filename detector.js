@@ -62,6 +62,8 @@ class BallDetector {
     this.lastMotionAt = performance.now();
     this.motionFrames = 0;
     this.lastHitAt = -1e9;
+    this.lost = null;
+    this.lostSince = 0;
     this.lastRebase = 0;
     this.waveState = null;
     this.waveCooldown = 0;
@@ -212,7 +214,21 @@ class BallDetector {
   // ---------- per-frame ----------
   process(now) {
     if (!this.calib || !this.calib.felt || !this.grab()) return;
+    // Phone turned (upright <-> sideways) since the table was marked? Then the marked
+    // corners point at the wrong part of the picture.
+    const aspect = this.cap.width / this.cap.height;
+    if (this.calib.aspect && Math.abs(aspect - this.calib.aspect) / this.calib.aspect > 0.08) {
+      this.setLost('turned');
+      return;
+    }
     this.computeMask();
+    // Phone moved or bumped? Then most of the marked area is no longer cloth.
+    let notCloth = 0;
+    for (let i = 0; i < this.N; i++) notCloth += this.mask[i];
+    if (notCloth / this.N > 0.6) {
+      if (!this.lostSince) this.lostSince = now;
+      if (now - this.lostSince > 1500) { this.setLost('moved'); return; }
+    } else { this.lostSince = 0; this.lost = null; }
     this.findComponents();
     this.classify();
     if (this.waveEnabled) this.updateWave(now);
@@ -404,6 +420,16 @@ class BallDetector {
       this.waveCooldown = now + 4000;
       this.emit('wave');
     }
+  }
+
+  // Can't see the table where it was marked: report nothing (no clock starts or cancels)
+  // until the view is right again.
+  setLost(kind) {
+    this.lost = kind;
+    this.visible = false; this.wasHidden = true;
+    this.balls = []; this.occluders = []; this.comps = []; this.count = 0;
+    this.ref.fill(2);
+    if (this.onFrame) this.onFrame();
   }
 
   findComponents() {
@@ -632,7 +658,7 @@ class BallDetector {
     const sx = cw / this.cap.width, sy = ch / this.cap.height;
     const P = (u, v) => { const p = BallDetector.project(this.H8, u, v); return [p.x * sx, p.y * sy]; };
     ctx.lineWidth = 2 * devicePixelRatio;
-    ctx.strokeStyle = this.visible ? '#2fd07a' : '#ff7a45';
+    ctx.strokeStyle = this.lost ? '#ff3b3b' : this.visible ? '#2fd07a' : '#ff7a45';
     ctx.beginPath();
     [[0, 0], [this.W, 0], [this.W, this.H], [0, this.H]].forEach(([u, v], k) => {
       const [x, y] = P(u, v); k ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
