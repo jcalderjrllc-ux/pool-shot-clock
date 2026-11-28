@@ -158,7 +158,8 @@ class BallDetector {
   static findTable(src, passable) {
     const sw = src.videoWidth || src.naturalWidth || src.width, sh = src.videoHeight || src.naturalHeight || src.height;
     if (!sw || !sh) return null;
-    const W = 240, H = Math.max(40, Math.round(240 * sh / sw)), N = W * H;
+    // enough detail that a table across the room (and the balls on it) still shows up
+    const W = 400, H = Math.max(60, Math.round(400 * sh / sw)), N = W * H;
     const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
     const cx = cv.getContext('2d', { willReadFrequently: true });
     cx.drawImage(src, 0, 0, W, H);
@@ -183,17 +184,18 @@ class BallDetector {
       }
     }
     const label = new Int32Array(N), stack = new Int32Array(N);
-    let best = null, id = 0;
-    const border = 2;
-    for (let gy = 1; gy < 10; gy++) for (let gx = 1; gx < 12; gx++) {
-      const seed = Math.round(H * (0.05 + 0.9 * gy / 10)) * W + Math.round(W * (0.05 + 0.9 * gx / 12));
+    let id = 0;
+    const border = 2, cands = [];
+    for (let gy = 1; gy < 40; gy++) for (let gx = 1; gx < 30; gx++) {
+      const seed = Math.round(H * gy / 40) * W + Math.round(W * gx / 30);
       if (label[seed] || pass[seed]) continue;
       id++;
       const sr = R[seed], sg = G[seed], sb = B[seed];
-      let sp = 0, area = 0, edge = 0; stack[sp++] = seed; label[seed] = id;
+      let sp = 0, area = 0, edge = 0, lum = 0, bx0 = W, by0 = H, bx1 = 0, by1 = 0; stack[sp++] = seed; label[seed] = id;
       while (sp) {
         const p = stack[--sp], x = p % W, y = (p / W) | 0;
-        area++;
+        area++; lum += R[p] + G[p] + B[p];
+        if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y;
         if (x < border || y < border || x >= W - border || y >= H - border) edge++;
         const nb = [x > 0 ? p - 1 : -1, x < W - 1 ? p + 1 : -1, y > 0 ? p - W : -1, y < H - 1 ? p + W : -1];
         for (const q of nb) {
@@ -204,10 +206,52 @@ class BallDetector {
           if (ok) { label[q] = id; stack[sp++] = q; }
         }
       }
-      const score = area * (edge > 6 ? 0.1 : 1);
-      if (area > N * 0.03 && (!best || score > best.score)) best = { id, score, area };
+      lum /= area * 3;
+      // Cloth is light (dark wood, shadows and the table's base are not), stays off the
+      // picture's edges (walls, floor, ceiling don't), and big enough to matter.
+      if (area < N * 0.003 || edge > 6 || lum < 70) continue;
+      cands.push({ id, area, lum, rect: [bx0, by0, bx1, by1] });
     }
-    if (!best) return null;
+    if (!cands.length) return null;
+    // Balls on it: count small "holes" inside the area (a table has them; a TV, a wall
+    // picture or a couch cushion mostly don't).
+    const holesIn = c => {
+      const [x0r, y0r, x1r, y1r] = c.rect, seen = new Uint8Array(N);
+      let holes = 0;
+      for (let y = y0r; y <= y1r; y++) {
+        let a = -1, b = -1;
+        for (let x = x0r; x <= x1r; x++) if (label[y * W + x] === c.id) { if (a < 0) a = x; b = x; }
+        if (a < 0) continue;
+        for (let x = a + 1; x < b; x++) {
+          const i = y * W + x;
+          if (label[i] === c.id || seen[i]) continue;
+          // flood this hole within the area's rows
+          let sp = 0, size = 0, open = false; stack[sp++] = i; seen[i] = 1;
+          while (sp) {
+            const p = stack[--sp], px = p % W, py = (p / W) | 0; size++;
+            if (px <= x0r || px >= x1r || py <= y0r || py >= y1r) open = true;
+            for (const q of [p - 1, p + 1, p - W, p + W]) {
+              if (q < 0 || q >= N || seen[q] || label[q] === c.id) continue;
+              const qx = q % W, qy = (q / W) | 0;
+              if (qx < x0r || qx > x1r || qy < y0r || qy > y1r) { open = true; continue; }
+              seen[q] = 1; stack[sp++] = q;
+            }
+          }
+          if (!open && size >= 2 && size <= c.area * 0.05) holes++;
+        }
+      }
+      return holes;
+    };
+    let best = null;
+    for (const c of cands) {
+      c.holes = holesIn(c);
+      const cy = (c.rect[1] + c.rect[3]) / 2 / H;
+      c.score = c.area * Math.min(1, (c.lum - 60) / 60)
+        * (c.holes >= 2 ? 1 + 0.25 * Math.min(c.holes, 8) : 0.35)   // balls on it
+        * (cy < 0.3 ? 0.3 : 1);                                       // ceiling lights, wall art: top of the picture
+      if (!best || c.score > best.score) best = c;
+    }
+    BallDetector.lastFind = cands.map(c => ({ rect: c.rect, area: c.area, lum: Math.round(c.lum), holes: c.holes, score: Math.round(c.score) })).sort((a, b) => b.score - a.score).slice(0, 5);
     // fill each row between its outermost cloth pixels (balls and drawn marks leave holes)
     let tl = null, tr = null, br = null, bl = null;
     for (let y = 0; y < H; y++) {

@@ -428,13 +428,14 @@ function openCalibration(mode = 'corners') {
   if (detector) detector.stop();
   // first time (no saved corners): find the table by itself as soon as the camera has a picture
   if (mode === 'corners' && cal.pts.length !== 4) {
-    const tryFind = (n = 0) => { if (v.videoWidth) findTableNow(); else if (n < 40) setTimeout(() => tryFind(n + 1), 100); };
+    const tryFind = (n = 0) => { if (v.videoWidth) autoSetup(); else if (n < 40) setTimeout(() => tryFind(n + 1), 100); };
     setTimeout(tryFind, 300);
   }
   const loop = () => { drawCalib(); cal.raf = requestAnimationFrame(loop); };
   cal.raf = requestAnimationFrame(loop);
 }
 function closeCalibration() {
+  cancelCountdown();
   cancelAnimationFrame(cal.raf);
   $('#calib').classList.add('hidden');
   if (detector && detector.calib && detector.calib.felt && camOn) detector.start();
@@ -496,7 +497,10 @@ function drawCalib() {
     ctx.fillStyle = '#ffd23f'; ctx.beginPath(); ctx.arc(x, y, 10, 0, 7); ctx.fill();
     ctx.fillStyle = '#000'; ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'center'; ctx.fillText(i + 1, x, y + 4);
   });
-  $('#calibMsg').textContent = cal.zooming ? 'Zooming… the table will be found again when you let go.'
+  $('#calibMsg').textContent = cal.countdown > 0
+    ? `Found the table — saving by itself in ${cal.countdown}…  (touch the screen to adjust it instead)`
+      + (cal.tooFar ? ' The table is small in the picture: closer and higher works best.' : '')
+    : cal.zooming ? 'Zooming in on the table…'
     : cal.pts.length < 4
     ? (cal.found === false
       ? `Couldn't find the table — point the camera so the whole table is in view and tap Find table, or tap its 4 corners (${cal.pts.length}/4)`
@@ -576,6 +580,46 @@ function findTableNow() {
   autoRotate();
 }
 
+// Hands-free table setup: find the table, zoom the camera in on it (phones that allow
+// zoom), find it again more precisely, then save by itself after a 3-second countdown.
+// Touching the setup screen stops the countdown so a corner can be adjusted by hand.
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const spanOf = pts => Math.max(Math.max(...pts.map(p => p.x)) - Math.min(...pts.map(p => p.x)),
+  Math.max(...pts.map(p => p.y)) - Math.min(...pts.map(p => p.y)));
+async function autoSetup() {
+  cancelCountdown();
+  findTableNow();
+  if (cal.found) {
+    const t = camTrack(), caps = t && t.getCapabilities ? t.getCapabilities() : {};
+    if (caps.zoom && caps.zoom.max > caps.zoom.min) {
+      const cur = (t.getSettings().zoom) || caps.zoom.min, zmax = Math.min(caps.zoom.max, 6);
+      // zooming crops toward the middle of the picture: keep every corner in view
+      const keep = Math.min(...cal.pts.map(p => 0.46 / Math.max(Math.abs(p.x - 0.5), Math.abs(p.y - 0.5), 0.01)));
+      const want = Math.min(zmax, cur * Math.min(0.8 / spanOf(cal.pts), keep));
+      if (want > cur * 1.15) {
+        cal.zooming = true; cal.pts = [];
+        await applyZoom(want);
+        $('#camZoom').value = want;
+        await wait(900);
+        cal.zooming = false;
+        findTableNow();
+      }
+    }
+  }
+  if (!cal.found) return;
+  cal.tooFar = spanOf(cal.pts) < 0.3;
+  startCountdown();
+}
+function startCountdown() {
+  cancelCountdown();
+  cal.countdown = 3;
+  cal.countdownT = setInterval(() => {
+    cal.countdown--;
+    if (cal.countdown <= 0) { cancelCountdown(); if (cal.pts.length === 4 && cal.mode === 'corners') $('#calDone').click(); }
+  }, 1000);
+}
+function cancelCountdown() { clearInterval(cal.countdownT); cal.countdown = 0; }
+
 // Which way does the table run? Seen from an end, the far rail looks long and the long
 // rails look short; work out the real shape from the perspective so the long side is
 // always the long side. Only acts when the answer is clear; Rotate still overrides.
@@ -618,7 +662,9 @@ function initCalibration() {
   const endDrag = () => { cal.drag = -1; $('#loupe').classList.add('hidden'); };
   c.addEventListener('pointerup', endDrag);
   c.addEventListener('pointercancel', endDrag);
-  $('#calReset').onclick = findTableNow;
+  $('#calReset').onclick = autoSetup;
+  // any touch on the setup screen means "I'll adjust it": stop the automatic save
+  $('#calib').addEventListener('pointerdown', cancelCountdown, { capture: true });
   // Zooming changes the whole picture, so the outline is redone: the table is found again
   // by itself half a second after the slider stops moving.
   let zoomT = 0;
