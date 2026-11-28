@@ -1,0 +1,652 @@
+'use strict';
+// how close (px, warped) a blob must come to the cloth edge to count as reaching in from outside;
+// wide enough to bridge the strip along the cushions that calibration ignores
+const EDGE = 5;
+// Camera ball-motion detector.
+//
+// How it works:
+//  1. The user taps the 4 corners of the cloth once (calibration). A homography warps
+//     that quad to a flat W x H "top-down" image so balls are roughly the same size
+//     everywhere on the table.
+//  2. The cloth color is learned at calibration. Every pixel that is NOT cloth is a
+//     "thing on the table" (mask).
+//  3. Connected blobs in the mask are classified:
+//       - ball-sized blob (or a tight cluster of balls, like a rack)  -> balls
+//       - big blob that enters from the table edge, or a long thin blob -> person / arm / cue (ignored)
+//  4. Motion = the ball mask changing, measured only away from people/arms/cues.
+//  5. "Still" = no motion for ~1 s AND no person blocking the cloth.
+
+class BallDetector {
+  constructor(video) {
+    this.video = video;
+    this.W = 320; this.H = 160; this.N = this.W * this.H;
+    const N = this.N;
+    this.cap = document.createElement('canvas');
+    this.cctx = this.cap.getContext('2d', { willReadFrequently: true });
+    this.cr = new Float32Array(N); this.cg = new Float32Array(N); this.lum = new Float32Array(N);
+    this.R = new Uint8Array(N); this.G = new Uint8Array(N); this.B = new Uint8Array(N);
+    this.mask = new Uint8Array(N);
+    this.label = new Int32Array(N);
+    this.stack = new Int32Array(N);
+    this.excl = new Uint8Array(N);
+    this.ref = new Uint8Array(N).fill(2);   // 0/1 mask value, 2 = unknown
+    this.xorPrev = new Uint8Array(N);
+    this.xorNow = new Uint8Array(N);
+    this.stillMask = null;
+    this.cellOf = new Uint16Array(N);
+    this.CW = 20; this.CX = this.W / this.CW; this.CY = this.H / this.CW;
+    for (let y = 0; y < this.H; y++) for (let x = 0; x < this.W; x++)
+      this.cellOf[y * this.W + x] = ((y / this.CW) | 0) * this.CX + ((x / this.CW) | 0);
+
+    this.map = null;
+    this.H8 = null;
+    this.Hinv = null;
+    this.matchMin = 0.7;      // how close a ball's colors must be to a taught ball
+    this.waveEnabled = false; // hand-wave extension gesture: off until tuned on real table video
+    this.calib = null;
+    this.feltTol = 0.06;      // tuning: chroma distance to call a pixel "not cloth"
+    this.motionK = 5;         // tuning: 1 (least sensitive) .. 10 (most)
+    this.tableFt = 9;
+    this.expArea = null;      // learned ball area (px) in warped space
+    this.noise = 0;
+    this.interval = 80;       // ~12 fps processing
+    this.stillMs = 1000;
+    this.onEvent = null;
+    this.onFrame = null;
+    this.running = false;
+    this.reset();
+  }
+
+  reset() {
+    this.phase = 'moving';    // moving | still
+    this.lastMotionAt = performance.now();
+    this.motionFrames = 0;
+    this.lastHitAt = -1e9;
+    this.lastRebase = 0;
+    this.waveState = null;
+    this.waveCooldown = 0;
+    this.waveInfo = null;
+    this.freshRef = false;
+    this.visible = false;
+    this.visibleSince = 0;
+    this.wasHidden = false;
+    this.ref.fill(2);
+    this.xorPrev.fill(0);
+    this.stillMask = null;
+    this.comps = [];
+    this.balls = [];
+    this.occluders = [];
+    this.prevOccRects = [];
+    this.count = 0;
+    this.motionPix = 0;
+  }
+
+  // ---------- geometry ----------
+  get nominalDiam() {
+    const L = { 7: 78, 8: 88, 9: 100 }[this.tableFt] || 100; // playing-surface length, inches
+    return this.W * 2.25 / L;
+  }
+  get diam() { return this.expArea ? Math.sqrt(this.expArea * 4 / Math.PI) : this.nominalDiam; }
+  get ballArea() { return this.expArea || Math.PI / 4 * this.nominalDiam ** 2 * 1.3; }
+
+  static solveHomography(src, dst) {
+    // maps dst (u,v) -> src (x,y)
+    const A = [], b = [];
+    for (let i = 0; i < 4; i++) {
+      const { x, y } = src[i], { x: u, y: v } = dst[i];
+      A.push([u, v, 1, 0, 0, 0, -u * x, -v * x]); b.push(x);
+      A.push([0, 0, 0, u, v, 1, -u * y, -v * y]); b.push(y);
+    }
+    const n = 8;
+    for (let c = 0; c < n; c++) {
+      let p = c;
+      for (let r = c + 1; r < n; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+      [A[c], A[p]] = [A[p], A[c]]; [b[c], b[p]] = [b[p], b[c]];
+      const d = A[c][c] || 1e-12;
+      for (let r = 0; r < n; r++) {
+        if (r === c) continue;
+        const f = A[r][c] / d;
+        if (!f) continue;
+        for (let k = c; k < n; k++) A[r][k] -= f * A[c][k];
+        b[r] -= f * b[c];
+      }
+    }
+    return b.map((v, i) => v / A[i][i]);
+  }
+
+  static project(h, u, v) {
+    const w = h[6] * u + h[7] * v + 1;
+    return { x: (h[0] * u + h[1] * v + h[2]) / w, y: (h[3] * u + h[4] * v + h[5]) / w };
+  }
+
+  // corners: 4 points normalized (0..1) in video space, ordered to match warped TL, TR, BR, BL
+  setCalibration(calib) {
+    this.calib = calib;
+    this.map = null;
+    this.expArea = null;
+    this.reset();
+  }
+
+  ensureCapture() {
+    const vw = this.video.videoWidth || this.video.width, vh = this.video.videoHeight || this.video.height;
+    if (!vw || !vh) return false;
+    const cw = 480, ch = Math.round(480 * vh / vw);
+    if (this.cap.width !== cw || this.cap.height !== ch || !this.map) {
+      this.cap.width = cw; this.cap.height = ch;
+      if (!this.calib) return false;
+      const src = this.calib.corners.map(p => ({ x: p.x * cw, y: p.y * ch }));
+      const dst = [{ x: 0, y: 0 }, { x: this.W, y: 0 }, { x: this.W, y: this.H }, { x: 0, y: this.H }];
+      this.H8 = BallDetector.solveHomography(src, dst);
+      this.Hinv = BallDetector.solveHomography(dst, src);   // camera picture -> table
+      this.map = new Int32Array(this.N);
+      for (let y = 0; y < this.H; y++) for (let x = 0; x < this.W; x++) {
+        const p = BallDetector.project(this.H8, x + 0.5, y + 0.5);
+        const sx = Math.min(cw - 1, Math.max(0, Math.round(p.x)));
+        const sy = Math.min(ch - 1, Math.max(0, Math.round(p.y)));
+        this.map[y * this.W + x] = sy * cw + sx;
+      }
+    }
+    return !!this.map;
+  }
+
+  grab() {
+    if (!this.ensureCapture()) return false;
+    const { cap, cctx } = this;
+    cctx.drawImage(this.video, 0, 0, cap.width, cap.height);
+    const data = cctx.getImageData(0, 0, cap.width, cap.height).data;
+    const { map, cr, cg, lum, R, G, B, N } = this;
+    for (let i = 0; i < N; i++) {
+      const s = map[i] << 2;
+      const r = data[s], g = data[s + 1], b = data[s + 2];
+      R[i] = r; G[i] = g; B[i] = b;
+      const sum = r + g + b + 1;
+      cr[i] = r / sum; cg[i] = g / sum; lum[i] = sum / 3;
+    }
+    return true;
+  }
+
+  // Learn the cloth color from the current frame (table should be clear of people).
+  learnFelt() {
+    if (!this.grab()) return null;
+    const { cr, cg, lum, N } = this;
+    const step = 7;
+    const a = [], b = [], l = [];
+    for (let i = 0; i < N; i += step) { a.push(cr[i]); b.push(cg[i]); l.push(lum[i]); }
+    const med = arr => arr.slice().sort((x, y) => x - y)[arr.length >> 1];
+    const fcr = med(a), fcg = med(b), flum = med(l);
+    const cells = new Array(this.CX * this.CY).fill(0), cnt = new Array(this.CX * this.CY).fill(0);
+    const tol = this.feltTol * 1.3;
+    for (let i = 0; i < N; i++) {
+      if (Math.abs(cr[i] - fcr) + Math.abs(cg[i] - fcg) < tol) { const c = this.cellOf[i]; cells[c] += lum[i]; cnt[c]++; }
+    }
+    for (let c = 0; c < cells.length; c++) cells[c] = cnt[c] > 20 ? cells[c] / cnt[c] : flum;
+    const felt = { cr: fcr, cg: fcg, lum: flum, cells, ignore: [] };
+    this.calib.felt = felt;
+    // anything non-cloth touching the edge right now (pocket mouths, rail corners)
+    // is fixed scenery: ignore it from now on (grown by 1 px)
+    this.computeMask();
+    this.findComponents();
+    const { W, H, label } = this;
+    // only pocket mouths and thin strips along the cushions — not a ball sitting on the rail
+    const pockets = [[0, 0], [W / 2, 0], [W - 1, 0], [0, H - 1], [W / 2, H - 1], [W - 1, H - 1]];
+    const isScenery = c => {
+      if (!c.edge || c.area >= N * 0.02) return false;
+      const w = c.rect[2] - c.rect[0] + 1, h = c.rect[3] - c.rect[1] + 1;
+      if (Math.max(w, h) > 40 && Math.min(w, h) <= EDGE + 2) return true;        // strip along a cushion
+      return pockets.some(([px, py]) => Math.hypot(c.cx - px, c.cy - py) < this.inch(6)); // pocket mouth
+    };
+    const edgeIds = new Set(this.comps.filter(isScenery).map(c => c.id));
+    const ign = new Set();
+    for (let i = 0; i < N; i++) if (edgeIds.has(label[i])) {
+      const x = i % W, y = (i / W) | 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (xx >= 0 && yy >= 0 && xx < W && yy < H) ign.add(yy * W + xx);
+      }
+    }
+    felt.ignore = Array.from(ign);
+    this.reset();
+    return felt;
+  }
+
+  // ---------- per-frame ----------
+  process(now) {
+    if (!this.calib || !this.calib.felt || !this.grab()) return;
+    this.computeMask();
+    this.findComponents();
+    this.classify();
+    if (this.waveEnabled) this.updateWave(now);
+    this.afterMask(now);
+  }
+
+  computeMask() {
+    const { N, cr, cg, lum, mask, cellOf } = this;
+    const felt = this.calib.felt, cells = felt.cells;
+    const tol = this.feltTol;
+    // exposure gain from cloth-colored pixels
+    let gn = 0, gd = 0;
+    for (let i = 0; i < N; i += 3) {
+      if (Math.abs(cr[i] - felt.cr) + Math.abs(cg[i] - felt.cg) < tol) { gn += lum[i]; gd += cells[cellOf[i]]; }
+    }
+    const gain = gd > 0 ? gn / gd : 1;
+
+    for (let i = 0; i < N; i++) {
+      const fl = cells[cellOf[i]] * gain;
+      const L = lum[i];
+      let m = L < 0.42 * fl || L > 1.8 * fl;
+      if (!m && L > 22) m = Math.abs(cr[i] - felt.cr) + Math.abs(cg[i] - felt.cg) > tol;
+      mask[i] = m ? 1 : 0;
+    }
+    if (felt.ignore) for (const i of felt.ignore) mask[i] = 0;
+  }
+
+  afterMask(now) {
+    const { W, H, N, mask } = this;
+    // exclusion zones: around people/arms/cues now and in the previous frame
+    const excl = this.excl;
+    excl.fill(0);
+    const pad = Math.ceil(this.diam * 1.6);
+    const rects = this.occluders.map(o => o.rect);
+    for (const r of rects.concat(this.prevOccRects)) {
+      const x0 = Math.max(0, r[0] - pad), x1 = Math.min(W - 1, r[2] + pad);
+      const y0 = Math.max(0, r[1] - pad), y1 = Math.min(H - 1, r[3] + pad);
+      for (let y = y0; y <= y1; y++) excl.fill(1, y * W + x0, y * W + x1 + 1);
+    }
+    this.prevOccRects = rects;
+
+    // motion: compare mask to reference (unknown pixels are adopted)
+    const { ref, xorNow, xorPrev } = this;
+    let count = 0;
+    for (let i = 0; i < N; i++) {
+      if (excl[i]) { ref[i] = 2; xorNow[i] = 0; continue; }
+      if (ref[i] === 2) { ref[i] = mask[i]; xorNow[i] = 0; continue; }
+      const x = ref[i] !== mask[i] ? 1 : 0;
+      xorNow[i] = x;
+      // a changed pixel counts only if it was also changed last frame (kills flicker),
+      // except right after the reference was reset
+      if (x && (xorPrev[i] || this.freshRef)) count++;
+    }
+    this.freshRef = false;
+    this.xorPrev.set(xorNow);
+    const base = this.diam * (12 - this.motionK) / 3;
+    const T = Math.max(4, base);
+    const motion = count > T;
+    this.motionPix = count; this.motionT = T;
+
+    // visibility
+    const occArea = this.occluders.reduce((s, o) => s + o.area, 0);
+    const visibleNow = occArea / N < 0.012;
+    if (visibleNow && !this.visible) this.visibleSince = now;
+    if (!visibleNow) this.wasHidden = true;
+    this.visible = visibleNow;
+
+    if (motion) {
+      // two motion hits within 400 ms = real movement (one alone may be a glitch)
+      this.motionFrames = now - this.lastHitAt < 400 ? this.motionFrames + 1 : 1;
+      this.lastHitAt = now;
+      for (let i = 0; i < N; i++) ref[i] = excl[i] ? 2 : mask[i];
+      this.xorPrev.fill(0);
+      this.freshRef = true;
+    } else {
+      if (now - this.lastHitAt >= 400) this.motionFrames = 0;
+      // after 2 s of calm, re-base so tiny leftovers (a ball settling 1 px) don't add up
+      if (this.phase === 'still' && now - this.lastRebase > 2000) {
+        this.lastRebase = now;
+        for (let i = 0; i < N; i++) ref[i] = excl[i] ? 2 : mask[i];
+        this.xorPrev.fill(0);
+      }
+    }
+
+    if (this.motionFrames >= 2) {
+      this.lastMotionAt = now;
+      if (this.phase !== 'moving') { this.phase = 'moving'; this.emit('motion'); }
+    }
+
+    // layout changed while someone was blocking the view (e.g. ball in hand placed)
+    if (this.phase === 'still' && this.visible && this.wasHidden && now - this.visibleSince > 300 && this.stillMask) {
+      this.wasHidden = false;
+      let diff = 0;
+      for (let i = 0; i < N; i++) if (mask[i] !== this.stillMask[i]) diff++;
+      if (diff > T * 3) {
+        this.phase = 'moving'; this.lastMotionAt = now;
+        this.ref.fill(2);
+        this.emit('motion');
+      }
+    }
+
+    if (this.phase === 'moving' && this.visible && now - this.lastMotionAt >= this.stillMs && now - this.visibleSince >= 300) {
+      this.phase = 'still';
+      this.wasHidden = false;
+      this.stillMask = mask.slice();
+      this.stillCount = this.count;
+      this.countChangedAt = 0;
+      this.emit('still', this.snapshot());
+    } else if (this.phase === 'still' && this.visible) {
+      // a ball vanished (or appeared) without enough movement to trip motion:
+      // once the new count holds for 1 s, report the table again
+      if (this.count !== this.stillCount) {
+        if (!this.countChangedAt) this.countChangedAt = now;
+        else if (now - this.countChangedAt > 1000) {
+          this.stillCount = this.count; this.countChangedAt = 0;
+          this.stillMask = mask.slice();
+          this.emit('still', this.snapshot());
+        }
+      } else this.countChangedAt = 0;
+    }
+    if (this.onFrame) this.onFrame();
+  }
+
+  // ---------- hand-wave gesture (shot-clock extension) ----------
+  // inches on the table -> warped pixels
+  inch(n) { return n * this.W / ({ 7: 78, 8: 88, 9: 100 }[this.tableFt] || 100); }
+
+  // Where is the reaching tip of an arm/hand blob? It enters from one table edge;
+  // the tip is its part farthest from that edge.
+  armTip(c) {
+    const { W, H, label } = this;
+    const [x0, y0, x1, y1] = c.rect;
+    const sides = [0, 0, 0, 0]; // left, right, top, bottom
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      if (label[y * W + x] !== c.id) continue;
+      if (x <= EDGE) sides[0]++; if (x >= W - 1 - EDGE) sides[1]++;
+      if (y <= EDGE) sides[2]++; if (y >= H - 1 - EDGE) sides[3]++;
+    }
+    const side = sides.indexOf(Math.max(...sides));
+    if (sides[side] === 0) return null;
+    const depthOf = (x, y) => [x, W - 1 - x, y, H - 1 - y][side];
+    let maxD = 0;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++)
+      if (label[y * W + x] === c.id) maxD = Math.max(maxD, depthOf(x, y));
+    // tip = pixels within 3" of the deepest point; measure its position and width across the reach
+    const band = this.inch(3);
+    let n = 0, sum = 0, lo = 1e9, hi = -1e9;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      if (label[y * W + x] !== c.id || depthOf(x, y) < maxD - band) continue;
+      const along = side < 2 ? y : x;   // position along the edge the arm comes from
+      n++; sum += along; lo = Math.min(lo, along); hi = Math.max(hi, along);
+    }
+    return { side, depth: maxD, along: sum / n, width: hi - lo + 1 };
+  }
+
+  updateWave(now) {
+    let tip = null;
+    const arms = this.occluders.filter(o => o.edge).sort((a, b) => b.area - a.area);
+    if (arms.length) tip = this.armTip(arms[0]);
+    const w = this.waveState;
+    // the hand must reach at least 6" over the cloth
+    if (!tip || tip.depth < this.inch(6) || now < this.waveCooldown) {
+      if (w && now - w.lastAt > 500) this.waveState = null;
+      return;
+    }
+    if (!w || w.side !== tip.side || now - w.lastAt > 500) {
+      this.waveState = { side: tip.side, anchor: tip.along, ext: tip.along, dir: 0, swings: [], wide: 0, frames: 0, lastAt: now };
+      return;
+    }
+    w.lastAt = now;
+    w.frames++;
+    if (tip.width >= this.inch(2.5)) w.wide++;          // a hand, not a thin cue tip
+    const amp = this.inch(12);                           // each swing at least ~1 foot
+    const a = tip.along;
+    if (w.dir === 0) {
+      if (Math.abs(a - w.anchor) >= amp) { w.dir = Math.sign(a - w.anchor); w.ext = a; w.swings.push(now); }
+    } else if (w.dir > 0) {
+      if (a > w.ext) w.ext = a;
+      else if (a < w.ext - amp) { w.dir = -1; w.ext = a; w.swings.push(now); }
+    } else {
+      if (a < w.ext) w.ext = a;
+      else if (a > w.ext + amp) { w.dir = 1; w.ext = a; w.swings.push(now); }
+    }
+    w.swings = w.swings.filter(t => now - t < 2500);
+    this.waveInfo = { swings: w.swings.length, wide: w.frames ? w.wide / w.frames : 0 };
+    // 3 swings (over, back, over again) in 2.5 s, mostly hand-shaped
+    if (w.swings.length >= 3 && w.wide >= w.frames * 0.5) {
+      this.waveState = null;
+      this.waveCooldown = now + 4000;
+      this.emit('wave');
+    }
+  }
+
+  findComponents() {
+    const { W, H, N, mask, label, stack } = this;
+    label.fill(0);
+    const comps = [];
+    let id = 0;
+    for (let i = 0; i < N; i++) {
+      if (!mask[i] || label[i]) continue;
+      id++;
+      let sp = 0; stack[sp++] = i; label[i] = id;
+      let area = 0, sx = 0, sy = 0, x0 = W, y0 = H, x1 = 0, y1 = 0;
+      while (sp) {
+        const p = stack[--sp];
+        const x = p % W, y = (p / W) | 0;
+        area++; sx += x; sy += y;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        if (x > 0 && mask[p - 1] && !label[p - 1]) { label[p - 1] = id; stack[sp++] = p - 1; }
+        if (x < W - 1 && mask[p + 1] && !label[p + 1]) { label[p + 1] = id; stack[sp++] = p + 1; }
+        if (y > 0 && mask[p - W] && !label[p - W]) { label[p - W] = id; stack[sp++] = p - W; }
+        if (y < H - 1 && mask[p + W] && !label[p + W]) { label[p + W] = id; stack[sp++] = p + W; }
+      }
+      comps.push({ id, area, cx: sx / area, cy: sy / area, rect: [x0, y0, x1, y1],
+        edge: x0 <= EDGE || y0 <= EDGE || x1 >= W - 1 - EDGE || y1 >= H - 1 - EDGE });
+    }
+    this.comps = comps;
+  }
+
+  classify() {
+    const nominal = Math.PI / 4 * this.nominalDiam ** 2 * 1.3;
+    const A = this.ballArea;
+    const d = this.diam;
+    const balls = [], occ = [], singles = [];
+    for (const c of this.comps) {
+      if (c.area < A * 0.28) continue;                     // speck / noise
+      const w = c.rect[2] - c.rect[0] + 1, h = c.rect[3] - c.rect[1] + 1;
+      const long = Math.max(w, h), fill = c.area / (w * h);
+      const isOcc = (c.edge && c.area > A * 2.2)            // person / arm reaching in from the side
+        || (long > d * 5 && fill < 0.35)                     // cue stick, bridge
+        || c.area > A * 30;                                  // something huge
+      if (isOcc) { c.kind = 'occ'; occ.push(c); continue; }
+      c.kind = 'ball';
+      c.n = Math.max(1, Math.round(c.area / A - 0.2));   // lean low: a fat single ball is still one
+      balls.push(c);
+      if (c.area > nominal * 0.4 && c.area < nominal * 2.4 && fill > 0.5) singles.push(c.area);
+    }
+    // learn the real ball size from isolated balls
+    if (singles.length >= 3) {
+      singles.sort((a, b) => a - b);
+      const med = singles[singles.length >> 1];
+      this.expArea = this.expArea ? this.expArea * 0.9 + med * 0.1 : med;
+    }
+    this.balls = balls;
+    this.occluders = occ;
+    this.count = balls.reduce((s, b) => s + b.n, 0);
+  }
+
+  // ---------- taught balls ----------
+  // Color signature of one ball blob: share of pixels in 15 bins
+  // (white, gray, black, then 12 hue slices for colored pixels).
+  signature(c) {
+    const { W, label, R, G, B } = this;
+    const bins = new Array(15).fill(0);
+    let n = 0;
+    for (let y = c.rect[1]; y <= c.rect[3]; y++) for (let x = c.rect[0]; x <= c.rect[2]; x++) {
+      const i = y * W + x;
+      if (label[i] !== c.id) continue;
+      n++;
+      const r = R[i], g = G[i], b = B[i];
+      const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+      const v = mx / 255, s = mx ? (mx - mn) / mx : 0;
+      if (v < 0.2) { bins[2]++; continue; }
+      if (s < 0.25) { bins[v > 0.55 ? 0 : 1]++; continue; }
+      let hue;
+      if (mx === r) hue = 60 * (((g - b) / (mx - mn)) % 6);
+      else if (mx === g) hue = 60 * ((b - r) / (mx - mn) + 2);
+      else hue = 60 * ((r - g) / (mx - mn) + 4);
+      if (hue < 0) hue += 360;
+      bins[3 + Math.min(11, Math.floor(hue / 30))]++;
+    }
+    return n ? bins.map(v => +(v / n).toFixed(3)) : null;
+  }
+
+  static similarity(a, b) { let s = 0; for (let k = 0; k < a.length; k++) s += Math.min(a[k], b[k]); return s; }
+
+  // Ball under a tap on the camera picture (nx, ny = 0..1 of the video frame).
+  // Returns its color signature, or null if no single ball is there.
+  sampleAt(nx, ny) {
+    if (!this.grab()) return null;
+    this.computeMask(); this.findComponents(); this.classify();
+    const p = BallDetector.project(this.Hinv, nx * this.cap.width, ny * this.cap.height);
+    let best = null, bd = this.diam * 2;
+    for (const c of this.balls) {
+      const d = Math.hypot(c.cx - p.x, c.cy - p.y);
+      if (d < bd) { bd = d; best = c; }
+    }
+    if (!best || best.n !== 1) return null;
+    return this.signature(best);
+  }
+
+  // Color class of a single ball: 'cue' | 'nine' | 'eight' | 'ten' | 'one' | null
+  classifyBall(c) {
+    const taught = this.calib && this.calib.balls;
+    const keys = taught ? Object.keys(taught).filter(k => taught[k] && taught[k].length) : [];
+    if (keys.length) {
+      const sig = this.signature(c);
+      if (!sig) return null;
+      let bestK = null, bestS = 0;
+      for (const k of keys) for (const t of taught[k]) {
+        const s = BallDetector.similarity(sig, t);
+        if (s > bestS) { bestS = s; bestK = k; }
+      }
+      if (bestS >= this.matchMin) return bestK;
+      // a ball that was never taught can still use the built-in guess
+      const guess = this.classifyBuiltIn(c);
+      return guess && !keys.includes(guess) ? guess : null;
+    }
+    return this.classifyBuiltIn(c);
+  }
+
+  // Built-in guess for a standard ball set
+  classifyBuiltIn(c) {
+    const { W, label, R, G, B } = this;
+    let n = 0, white = 0, yellow = 0, blue = 0, black = 0;
+    for (let y = c.rect[1]; y <= c.rect[3]; y++) for (let x = c.rect[0]; x <= c.rect[2]; x++) {
+      const i = y * W + x;
+      if (label[i] !== c.id) continue;
+      n++;
+      const r = R[i], g = G[i], b = B[i];
+      const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+      const v = mx / 255, s = mx ? (mx - mn) / mx : 0;
+      let hue = 0;
+      if (mx !== mn) {
+        if (mx === r) hue = 60 * (((g - b) / (mx - mn)) % 6);
+        else if (mx === g) hue = 60 * ((b - r) / (mx - mn) + 2);
+        else hue = 60 * ((r - g) / (mx - mn) + 4);
+        if (hue < 0) hue += 360;
+      }
+      if (v > 0.6 && s < 0.25) white++;
+      else if (v < 0.22) black++;
+      else if (s > 0.35 && hue >= 35 && hue <= 70) yellow++;
+      else if (s > 0.35 && hue >= 200 && hue <= 250) blue++;
+    }
+    if (!n) return null;
+    const fw = white / n, fy = yellow / n, fb = blue / n, fk = black / n;
+    if (fw > 0.55 && fy < 0.08 && fb < 0.08) return 'cue';
+    if (fy > 0.15 && fw > 0.18) return 'nine';
+    if (fb > 0.15 && fw > 0.18) return 'ten';
+    if (fy > 0.4) return 'one';
+    if (fk > 0.3 && fy < 0.1 && fb < 0.1) return 'eight';
+    return null;
+  }
+
+  snapshot() {
+    const balls = this.balls.map(b => ({ x: b.cx, y: b.cy, n: b.n, cls: b.n === 1 ? this.classifyBall(b) : null }));
+    const total = balls.reduce((s, b) => s + b.n, 0);
+    // fraction of balls packed tightly around the median position (a rack)
+    let clustered = 0;
+    if (total) {
+      const xs = [], ys = [];
+      balls.forEach(b => { for (let k = 0; k < b.n; k++) { xs.push(b.x); ys.push(b.y); } });
+      xs.sort((a, b) => a - b); ys.sort((a, b) => a - b);
+      const mx = xs[xs.length >> 1], my = ys[ys.length >> 1];
+      const rad = this.diam * 4;
+      let inR = 0;
+      balls.forEach(b => { if (Math.hypot(b.x - mx, b.y - my) < rad) inR += b.n; });
+      clustered = inR / total;
+    }
+    const diam = this.diam;
+    return { count: total, balls, clustered, diam,
+      has: cls => balls.some(b => b.cls === cls),
+      find: cls => balls.find(b => b.cls === cls),
+      // is something that could still be the money ball sitting near (x,y)?
+      ballNear: (x, y, cls) => balls.some(b => Math.hypot(b.x - x, b.y - y) < diam * 1.5 && (b.n > 1 || !b.cls || b.cls === cls)) };
+  }
+
+  emit(type, snap) { if (this.onEvent) this.onEvent(type, snap); }
+
+  // ---------- loop ----------
+  start() {
+    if (this.running) return;
+    this.running = true;
+    this.reset();
+    let last = 0;
+    const loop = () => {
+      if (!this.running) return;
+      const now = performance.now();
+      if (now - last >= this.interval && this.video.readyState >= 2) {
+        last = now;
+        try { this.process(now); } catch (e) { console.error(e); }
+      }
+      this.raf = requestAnimationFrame(loop);
+    };
+    this.raf = requestAnimationFrame(loop);
+  }
+  stop() { this.running = false; cancelAnimationFrame(this.raf); }
+
+  // ---------- drawing ----------
+  drawDebug(canvas) {
+    const { W, H, N, mask, label, excl, xorNow } = this;
+    if (canvas.width !== W) { canvas.width = W; canvas.height = H; }
+    const ctx = canvas.getContext('2d');
+    const img = ctx.createImageData(W, H), d = img.data;
+    const kind = new Map(this.comps.map(c => [c.id, c.kind]));
+    for (let i = 0; i < N; i++) {
+      let r = 10, g = 60, b = 40;
+      if (mask[i]) {
+        const k = kind.get(label[i]);
+        if (k === 'ball') { r = g = b = 240; } else if (k === 'occ') { r = 220; g = 50; b = 50; } else { r = g = b = 90; }
+      }
+      if (excl[i]) { r = r * 0.6 + 60; b = b * 0.6 + 80; }
+      if (xorNow[i]) { r = 255; g = 220; b = 0; }
+      const s = i * 4; d[s] = r; d[s + 1] = g; d[s + 2] = b; d[s + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+
+  // outline + ball markers on top of the live video
+  drawOverlay(canvas) {
+    const rect = canvas.getBoundingClientRect();
+    const cw = Math.round(rect.width * devicePixelRatio), ch = Math.round(rect.height * devicePixelRatio);
+    if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, cw, ch);
+    if (!this.calib || !this.H8) return;
+    const sx = cw / this.cap.width, sy = ch / this.cap.height;
+    const P = (u, v) => { const p = BallDetector.project(this.H8, u, v); return [p.x * sx, p.y * sy]; };
+    ctx.lineWidth = 2 * devicePixelRatio;
+    ctx.strokeStyle = this.visible ? '#2fd07a' : '#ff7a45';
+    ctx.beginPath();
+    [[0, 0], [this.W, 0], [this.W, this.H], [0, this.H]].forEach(([u, v], k) => {
+      const [x, y] = P(u, v); k ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    });
+    ctx.closePath(); ctx.stroke();
+    for (const b of this.balls) {
+      const [x, y] = P(b.cx, b.cy);
+      ctx.strokeStyle = this.phase === 'still' ? '#2fd07a' : '#ffd23f';
+      ctx.beginPath(); ctx.arc(x, y, 6 * devicePixelRatio * Math.sqrt(b.n), 0, 7); ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(255,60,60,0.35)';
+    for (const o of this.occluders) {
+      const [x0, y0] = P(o.rect[0], o.rect[1]), [x1, y1] = P(o.rect[2], o.rect[3]);
+      ctx.fillRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+    }
+  }
+}

@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0b3d2a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Shot Clock">
+<title>Pool Shot Clock</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ============ SETUP ============ -->
+<section id="setup" class="screen">
+  <h1>Pool Shot Clock</h1>
+  <button id="resumeBtn" class="btn wide ghost hidden">Resume match in progress</button>
+
+  <label class="field">Player 1
+    <input id="p1" type="text" maxlength="20" placeholder="Player 1" autocomplete="off">
+  </label>
+  <label class="field">Player 2
+    <input id="p2" type="text" maxlength="20" placeholder="Player 2" autocomplete="off">
+  </label>
+
+  <div class="field">Game
+    <div class="seg" id="gameSeg">
+      <button data-v="8">8-ball</button>
+      <button data-v="9">9-ball</button>
+      <button data-v="10">10-ball</button>
+    </div>
+  </div>
+
+  <div class="field" id="early10Field">Early 10 counts (10 made before it's the last ball wins the rack)?
+    <div class="seg" id="early10Seg">
+      <button data-v="1">Yes — rack ends</button>
+      <button data-v="0">No — re-spot, play on</button>
+    </div>
+  </div>
+
+  <label class="field">Race to (wins)
+    <div class="stepper">
+      <button type="button" data-step="-1" data-for="race">−</button>
+      <input id="race" type="number" min="1" max="99" inputmode="numeric">
+      <button type="button" data-step="1" data-for="race">+</button>
+    </div>
+  </label>
+
+  <label class="field">Shot clock (seconds)
+    <div class="stepper">
+      <button type="button" data-step="-5" data-for="clockSec">−</button>
+      <input id="clockSec" type="number" min="5" max="600" inputmode="numeric">
+      <button type="button" data-step="5" data-for="clockSec">+</button>
+    </div>
+    <div class="chips">
+      <button type="button" data-sec="30">30</button>
+      <button type="button" data-sec="45">45</button>
+      <button type="button" data-sec="60">60</button>
+    </div>
+    <small>First shot after the break always gets 60 s.</small>
+  </label>
+
+  <div class="field">Table size (for camera)
+    <div class="seg" id="tableSeg">
+      <button data-v="7">7 ft</button>
+      <button data-v="8">8 ft</button>
+      <button data-v="9">9 ft</button>
+    </div>
+  </div>
+
+  <button id="startMatch" class="btn wide primary">Start match</button>
+</section>
+
+<!-- ============ MATCH ============ -->
+<section id="match" class="screen hidden">
+  <header class="score">
+    <div class="player" data-i="0">
+      <div class="pname"></div>
+      <div class="pwins">0</div>
+      <button class="btn win">Won rack</button>
+    </div>
+    <div class="mid">
+      <div class="race"></div>
+      <div class="rackno"></div>
+      <button id="menuBtn" class="btn small ghost">Menu</button>
+    </div>
+    <div class="player" data-i="1">
+      <div class="pname"></div>
+      <div class="pwins">0</div>
+      <button class="btn win">Won rack</button>
+    </div>
+  </header>
+
+  <div id="clockBox" class="clock idle">
+    <div id="clockNum">--</div>
+    <div id="clockStatus">Tap to start</div>
+  </div>
+
+  <div class="extrow" id="extRow">
+    <button class="btn ext" data-i="0">Extension</button>
+    <button class="btn ext" data-i="1">Extension</button>
+  </div>
+
+  <div class="controls">
+    <button id="btnStart" class="btn primary">Start</button>
+    <button id="btnBreak" class="btn">Break shot (60)</button>
+    <button id="btnStop" class="btn">Stop</button>
+    <button id="btnRackOver" class="btn warn">Rack over</button>
+  </div>
+
+  <div class="camrow">
+    <button id="btnCam" class="btn">Camera: off</button>
+    <button id="btnCalib" class="btn hidden">Calibrate table</button>
+    <button id="btnDebug" class="btn hidden small ghost">Debug</button>
+  </div>
+
+  <div id="camPanel" class="campanel hidden">
+    <div class="camview">
+      <video id="video" playsinline muted autoplay></video>
+      <canvas id="camOverlay"></canvas>
+    </div>
+    <div id="camInfo" class="caminfo"></div>
+    <canvas id="debugCanvas" class="hidden"></canvas>
+    <div id="debugTune" class="tune hidden">
+      <label>Felt tolerance <input id="tuneFelt" type="range" min="2" max="20" step="1"></label>
+      <label>Motion sensitivity <input id="tuneMotion" type="range" min="1" max="10" step="1"></label>
+    </div>
+  </div>
+
+  <div class="rackbox">
+    <div class="racklabel" id="rackLabel"></div>
+    <svg id="rackSvg" viewBox="0 0 220 200" aria-label="Rack diagram"></svg>
+  </div>
+</section>
+
+<!-- ============ CALIBRATE ============ -->
+<section id="calib" class="overlay hidden">
+  <div class="calibview">
+    <video id="calibVideo" playsinline muted autoplay></video>
+    <canvas id="calibCanvas"></canvas>
+  </div>
+  <div class="calibbar">
+    <div id="calibMsg"></div>
+    <canvas id="warpPreview"></canvas>
+    <div class="calibbtns" id="cornerBtns">
+      <button id="calReset" class="btn">Reset</button>
+      <button id="calSwap" class="btn">Rotate</button>
+      <button id="calCancel" class="btn ghost">Cancel</button>
+      <button id="calDone" class="btn primary">Next</button>
+    </div>
+    <small id="cornerHint">Clear people off the table before Next — it learns the cloth color. Rotate until the preview shows the table long side left-to-right.</small>
+    <div class="calibbtns hidden" id="teachBtns">
+      <button id="teachClear" class="btn">Clear</button>
+      <button id="teachBack" class="btn ghost">Back</button>
+      <button id="teachSkip" class="btn ghost">Skip</button>
+      <button id="teachNext" class="btn primary">Next</button>
+    </div>
+  </div>
+</section>
+
+<!-- ============ MENU ============ -->
+<div id="menu" class="modal hidden">
+  <div class="sheet">
+    <button id="mUndo" class="btn wide">Undo last rack</button>
+    <button id="mNewRack" class="btn wide">New random rack</button>
+    <button id="mEnd" class="btn wide warn">End match / setup</button>
+    <button id="mClose" class="btn wide ghost">Close</button>
+  </div>
+</div>
+
+<!-- ============ WINNER ============ -->
+<div id="winner" class="modal hidden">
+  <div class="sheet center">
+    <div class="trophy">🏆</div>
+    <div id="winnerText" class="wintext"></div>
+    <div id="winnerScore" class="winscore"></div>
+    <button id="wRematch" class="btn wide primary">Rematch</button>
+    <button id="wUndo" class="btn wide">Undo last rack</button>
+    <button id="wNew" class="btn wide ghost">New match</button>
+  </div>
+</div>
+
+<!-- ============ WHOSE EXTENSION (after covering the camera) ============ -->
+<div id="extAsk" class="modal hidden">
+  <div class="sheet center">
+    <div class="wintext">Extension added</div>
+    <div class="winscore">Whose extension was it?</div>
+    <button class="btn wide primary" data-i="0"></button>
+    <button class="btn wide primary" data-i="1"></button>
+    <button id="extAskSkip" class="btn wide ghost">Not sure</button>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script src="rack.js"></script>
+<script src="audio.js"></script>
+<script src="detector.js"></script>
+<script>if (/[?&]sim\b/.test(location.search)) document.write('<script src="sim.js"><\/script>');</script>
+<script src="app.js"></script>
+</body>
+</html>

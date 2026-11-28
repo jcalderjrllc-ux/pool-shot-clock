@@ -1,0 +1,136 @@
+:root {
+  --bg: #0a1f17;
+  --panel: #12322a;
+  --panel2: #184237;
+  --text: #f2f5f3;
+  --muted: #9fb7ad;
+  --accent: #2fd07a;
+  --warn: #ff7a45;
+  --danger: #ff3b3b;
+  --radius: 14px;
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  overscroll-behavior: none; -webkit-user-select: none; user-select: none; }
+.hidden { display: none !important; }
+h1 { font-size: 26px; margin: 8px 0 14px; text-align: center; }
+small { color: var(--muted); display: block; margin-top: 6px; font-size: 13px; }
+
+.screen { max-width: 560px; margin: 0 auto; padding: 14px; }
+
+/* ---------- buttons ---------- */
+.btn { background: var(--panel2); color: var(--text); border: 1px solid #2a5a4c; border-radius: var(--radius);
+  padding: 14px 12px; font-size: 17px; font-weight: 600; cursor: pointer; touch-action: manipulation; }
+.btn:active { transform: scale(0.97); filter: brightness(1.2); }
+.btn.primary { background: var(--accent); color: #04140c; border-color: var(--accent); }
+.btn.warn { background: #4a2414; border-color: var(--warn); color: #ffd6c4; }
+.btn.ghost { background: transparent; }
+.btn.small { padding: 8px 10px; font-size: 14px; }
+.btn.wide { width: 100%; margin-top: 10px; }
+
+/* ---------- setup ---------- */
+.field { display: block; margin: 14px 0; font-size: 15px; color: var(--muted); }
+.field input[type=text], .stepper input { width: 100%; margin-top: 6px; padding: 14px; font-size: 18px;
+  background: var(--panel); color: var(--text); border: 1px solid #2a5a4c; border-radius: var(--radius); }
+.seg { display: flex; gap: 8px; margin-top: 6px; }
+.seg button { flex: 1; padding: 14px 4px; font-size: 17px; font-weight: 600; border-radius: var(--radius);
+  background: var(--panel); color: var(--text); border: 1px solid #2a5a4c; }
+.seg button.on { background: var(--accent); color: #04140c; border-color: var(--accent); }
+.stepper { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+.stepper input { margin: 0; text-align: center; }
+.stepper button { width: 64px; height: 52px; font-size: 26px; border-radius: var(--radius);
+  background: var(--panel2); color: var(--text); border: 1px solid #2a5a4c; flex: none; }
+.chips { display: flex; gap: 8px; margin-top: 8px; }
+.chips button { flex: 1; padding: 10px; border-radius: 999px; background: var(--panel); color: var(--text);
+  border: 1px solid #2a5a4c; font-size: 15px; }
+
+/* ---------- match ---------- */
+#match { padding-top: 8px; }
+.score { display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; align-items: stretch; }
+.player { background: var(--panel); border-radius: var(--radius); padding: 10px; text-align: center;
+  border: 2px solid transparent; display: flex; flex-direction: column; gap: 4px; }
+.player.leader { border-color: #2a7a5c; }
+.pname { font-size: 17px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pwins { font-size: 44px; font-weight: 800; line-height: 1; }
+.player .btn.win { padding: 10px 6px; font-size: 15px; }
+.mid { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  color: var(--muted); font-size: 13px; text-align: center; min-width: 64px; }
+.race { font-weight: 700; color: var(--text); }
+
+.clock { margin: 10px 0; border-radius: 20px; background: #061510; text-align: center; padding: 6px 8px 10px;
+  border: 3px solid #1e4a3d; cursor: pointer; touch-action: manipulation; }
+#clockNum { font-size: min(34vw, 190px); font-weight: 800; line-height: 1.05; font-variant-numeric: tabular-nums; }
+#clockStatus { font-size: 17px; color: var(--muted); min-height: 22px; }
+.clock.running { border-color: var(--accent); }
+.clock.running #clockNum { color: var(--text); }
+.clock.warn10 #clockNum { color: #ffd23f; }
+.clock.warn5 { border-color: var(--danger); }
+.clock.warn5 #clockNum { color: var(--danger); }
+.clock.expired { border-color: var(--danger); background: #3a0808; animation: flash 0.6s steps(2) 6; }
+.clock.expired #clockNum { color: var(--danger); }
+.clock.idle #clockNum, .clock.waiting #clockNum { color: #5c7d71; }
+@keyframes flash { 50% { background: #7a0d0d; } }
+
+.controls { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.camrow { display: flex; gap: 8px; margin-top: 8px; }
+.camrow .btn { flex: 1; }
+
+.campanel { margin-top: 8px; background: var(--panel); border-radius: var(--radius); padding: 8px; }
+.camview { position: relative; width: 100%; border-radius: 10px; overflow: hidden; background: #000; }
+.camview video, .calibview video { width: 100%; display: block; }
+.camview canvas, .calibview canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.caminfo { font-size: 14px; color: var(--muted); padding: 6px 2px 0; display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.caminfo b { color: var(--text); }
+.caminfo .ok { color: var(--accent); }
+.caminfo .bad { color: var(--warn); }
+#debugCanvas { width: 100%; margin-top: 6px; image-rendering: pixelated; border-radius: 6px; background: #000; }
+.tune label { display: block; font-size: 13px; color: var(--muted); margin-top: 6px; }
+.tune input { width: 100%; }
+
+.rackbox { margin-top: 10px; background: var(--panel); border-radius: var(--radius); padding: 10px; text-align: center; }
+.racklabel { font-weight: 700; margin-bottom: 4px; }
+#rackSvg { width: 100%; max-width: 300px; height: auto; }
+
+/* ---------- calibrate overlay ---------- */
+.overlay { position: fixed; inset: 0; background: #000; z-index: 20; display: flex; flex-direction: column; }
+.calibview { position: relative; flex: 1; overflow: hidden; display: flex; align-items: center; touch-action: none; }
+.calibview video { width: 100%; max-height: 100%; object-fit: contain; }
+.calibbar { background: var(--panel); padding: 10px; padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+#calibMsg { font-weight: 600; margin-bottom: 6px; }
+#warpPreview { width: 100%; max-height: 22vh; object-fit: contain; background: #000; border-radius: 6px; display: block; }
+.calibbtns { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; }
+.calibbtns .btn { padding: 12px 4px; font-size: 15px; }
+
+/* ---------- modals ---------- */
+.modal { position: fixed; inset: 0; background: rgba(0,0,0,0.65); z-index: 30; display: flex; align-items: flex-end; justify-content: center; }
+.sheet { background: var(--panel); width: 100%; max-width: 560px; border-radius: 20px 20px 0 0; padding: 16px;
+  padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+.sheet.center { text-align: center; }
+.trophy { font-size: 64px; }
+.wintext { font-size: 30px; font-weight: 800; }
+.winscore { font-size: 22px; color: var(--muted); margin: 4px 0 8px; }
+
+.toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  background: #f2f5f3; color: #04140c; padding: 12px 18px; border-radius: 999px; font-weight: 700; z-index: 40;
+  max-width: 90vw; text-align: center; box-shadow: 0 6px 24px rgba(0,0,0,0.4); }
+
+/* landscape phone: clock and score side by side */
+@media (orientation: landscape) and (max-height: 520px) {
+  #match { max-width: none; display: grid; grid-template-columns: 1.2fr 1fr; gap: 0 12px; }
+  #match > .score, #match > .clock, #match > .controls { grid-column: 1; }
+  #match > .camrow, #match > .campanel, #match > .rackbox { grid-column: 2; }
+  #match > .camrow { grid-row: 1; }
+  #match > .campanel { grid-row: 2 / span 2; }
+  #match > .rackbox { grid-row: 4; }
+  #clockNum { font-size: min(26vh, 150px); }
+}
+
+.extrow { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+.btn.ext { background: #1d3550; border-color: #3d6a9a; color: #d6e8ff; font-size: 15px; padding: 12px 6px; }
+.btn:disabled { opacity: 0.4; }
+#extAsk .btn:disabled { display: none; }
+
+/* on the table-setup screen, show messages at the top so they don't cover the instructions */
+#calib:not(.hidden) ~ .toast { bottom: auto; top: calc(16px + env(safe-area-inset-top)); }
