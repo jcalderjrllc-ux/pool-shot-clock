@@ -12,7 +12,8 @@
 3. Tap **Start match**. The first rack to set up is shown at the bottom.
 
 ## Win log and racks
-- When a rack is done, tap **Won rack** under the winner. The score updates and a new random rack is shown.
+- When a rack is done, tap **Won rack** under the winner. The score updates and the new random rack fills the screen. Tap to close it, or it closes by itself when the clock starts after the break.
+- To see the rack again, tap the small rack picture at the bottom.
 - At the race number, the match winner is announced.
 - Made a mistake? **Menu → Undo last rack**.
 
