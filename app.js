@@ -406,7 +406,8 @@ function onDetectorFrame() {
 const cal = { pts: [], rot: 0, drag: -1, raf: 0, mode: 'corners', steps: [], step: 0, marks: [] };
 const BALL_NAME = { cue: 'cue ball', eight: '8 ball', nine: '9 ball', ten: '10 ball' };
 
-function openCalibration() {
+// mode 'corners' = table setup (corners only); 'teach' = optional ball teaching from the Menu
+function openCalibration(mode = 'corners') {
   if (!stream) return;
   const saved = LS.get('calib', null);
   cal.pts = saved ? saved.raw || [] : [];
@@ -415,7 +416,7 @@ function openCalibration() {
   v.srcObject = stream;
   v.play().catch(() => {});
   $('#calib').classList.remove('hidden');
-  setCalMode('corners');
+  setCalMode(mode);
   setupZoom();
   if (detector) detector.stop();
   const loop = () => { drawCalib(); cal.raf = requestAnimationFrame(loop); };
@@ -484,8 +485,8 @@ function drawCalib() {
     ctx.fillStyle = '#000'; ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'center'; ctx.fillText(i + 1, x, y + 4);
   });
   $('#calibMsg').textContent = cal.pts.length < 4
-    ? `Step 1: tap the 4 corners of the playing cloth — where the cushions meet at each corner pocket (${cal.pts.length}/4)`
-    : 'Drag a dot to adjust it. Yellow edge = top of the preview below. Then Next.';
+    ? `Tap the 4 corners of the playing cloth — where the cushions meet at each corner pocket (${cal.pts.length}/4)`
+    : 'Drag a dot to adjust it. Yellow edge = top of the preview below. Then Save.';
   // warped preview
   if (o && detector) {
     const savedCal = detector.calib;
@@ -593,11 +594,12 @@ function initCalibration() {
     const felt = detector.learnFelt();
     if (!felt) { toast('No camera frame yet — try again'); return; }
     LS.set('calib', detector.calib);
-    setCalMode('teach');
+    toast('Table saved');
+    closeCalibration();
   };
   $('#teachNext').onclick = () => { cal.step++; showTeachStep(); };
   $('#teachSkip').onclick = () => { cal.step++; showTeachStep(); };
-  $('#teachBack').onclick = () => { if (cal.step > 0) { cal.step--; showTeachStep(); } else setCalMode('corners'); };
+  $('#teachBack').onclick = () => { if (cal.step > 0) { cal.step--; showTeachStep(); } else closeCalibration(); };
   $('#teachClear').onclick = () => {
     detector.calib.balls[cal.steps[cal.step]] = [];
     LS.set('calib', detector.calib);
@@ -628,8 +630,8 @@ function showTeachStep(keepMarks) {
   const n = (detector.calib.balls[key] || []).length;
   const last = cal.step === cal.steps.length - 1;
   $('#calibMsg').textContent = key === 'cue'
-    ? `Step 2: tap the cue ball on the screen. (${n} saved)`
-    : `Step 3: tap the ${name} on the screen. Roll it so its other side shows and tap it again — 2 or 3 taps is best. (${n} saved)`;
+    ? `Optional: tap the cue ball on the screen. (${n} saved)`
+    : `Optional: tap the ${name} on the screen. Roll it so its other side shows and tap it again — 2 or 3 taps is best. (${n} saved)`;
   $('#teachNext').textContent = last ? 'Done' : 'Next';
 }
 
@@ -721,6 +723,11 @@ function init() {
   $('#mClose').onclick = () => $('#menu').classList.add('hidden');
   $('#menu').onclick = e => { if (e.target.id === 'menu') $('#menu').classList.add('hidden'); };
   $('#mUndo').onclick = () => { $('#menu').classList.add('hidden'); undo(); };
+  $('#mTeach').onclick = () => {
+    $('#menu').classList.add('hidden');
+    if (!camOn || !detector || !detector.calib || !detector.calib.felt) { toast('Turn the camera on and set up the table first'); return; }
+    openCalibration('teach');
+  };
   $('#mNewRack').onclick = () => { $('#menu').classList.add('hidden'); M.rack = generateRack(M.setup.game); M.ext = null; saveMatch(); renderMatch(); showRackBig(); };
   $('#rackBig').onclick = hideRackBig;
   $('#rackSvg').onclick = showRackBig;

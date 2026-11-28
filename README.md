@@ -30,10 +30,9 @@
 ## Shot clock by camera
 1. Clamp the phone at the side or corner of the table so the whole cloth is in view.
 2. Tap **Camera: on**. The first time, it walks you through table setup:
-   - **Step 1:** if a **Camera zoom** slider shows, slide it until the table fills the picture. Then tap the 4 corners of the playing cloth, where the cushions meet at each corner pocket. While your finger is down, a magnifier shows exactly where the dot is; slide your finger to move the dot into the corner. Tap **Rotate** until the small preview shows the table long side left-to-right. With nobody leaning on the table, tap **Next**.
-   - **Step 2:** tap the cue ball on the screen, then **Next**.
-   - **Step 3:** tap the money ball (the 8, 9 or 10, matching the game). Roll it so its other side shows and tap it again; 2 or 3 taps is best. Tap **Done**.
-   This teaches the app your ball set, so any set works (standard, TV balls, colored sets).
+   - If a **Camera zoom** slider shows, slide it until the table fills the picture. Then tap the 4 corners of the playing cloth, where the cushions meet at each corner pocket. While your finger is down, a magnifier shows exactly where the dot is; slide your finger to move the dot into the corner. Tap **Rotate** until the small preview shows the table long side left-to-right. With nobody leaning on the table, tap **Save**.
+   That's all: the table is saved.
+   - Optional, for TV or colored ball sets: **Menu → Teach balls**, then tap the cue ball and the money ball on the screen. Without it, the app goes by standard ball colors, and with other sets the rack ends when you tap **Won rack** or **Rack over**.
 3. From then on:
    - The clock waits for the break, then gives the after-break time once the balls stop.
    - Every time the balls stop and nobody is blocking the view, the clock starts at full time.
