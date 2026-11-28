@@ -126,6 +126,104 @@ class BallDetector {
     return { x: (h[0] * u + h[1] * v + h[2]) / w, y: (h[3] * u + h[4] * v + h[5]) / w };
   }
 
+  // Real width/height ratio of a rectangle seen in perspective, from its 4 corners in camera
+  // pixels (top-left, top-right, bottom-right, bottom-left as seen) — the "whiteboard"
+  // method: recover the focal length from the corners, then measure the two sides in 3-D.
+  // Returns (top edge length) / (left edge length). Seen from the end of a pool table the
+  // far rail looks long and the long sides look short; this tells which really is which.
+  static realAspect(c, vw, vh) {
+    const P = p => [p.x - vw / 2, p.y - vh / 2, 1];
+    const m1 = P(c[0]), m2 = P(c[1]), m4 = P(c[2]), m3 = P(c[3]);
+    const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const m14 = cross(m1, m4);
+    const k2 = dot(m14, m3) / dot(cross(m2, m4), m3);
+    const k3 = dot(m14, m2) / dot(cross(m3, m4), m2);
+    const n2 = [k2 * m2[0] - m1[0], k2 * m2[1] - m1[1], k2 * m2[2] - m1[2]];
+    const n3 = [k3 * m3[0] - m1[0], k3 * m3[1] - m1[1], k3 * m3[2] - m1[2]];
+    let f2 = -(n2[0] * n3[0] + n2[1] * n3[1]) / (n2[2] * n3[2]);
+    const guess = (0.8 * Math.max(vw, vh)) ** 2;          // typical phone main camera
+    if (!(f2 > guess * 0.15 && f2 < guess * 8)) f2 = guess;  // nearly straight-on: fall back
+    const w = Math.sqrt((n2[0] ** 2 + n2[1] ** 2) / f2 + n2[2] ** 2);
+    const h = Math.sqrt((n3[0] ** 2 + n3[1] ** 2) / f2 + n3[2] ** 2);
+    return w / h;
+  }
+
+  // Find the table cloth in a camera picture by itself: the biggest evenly colored area
+  // that doesn't run off the edges of the picture (walls and floors do), bounded by the
+  // rails. Returns its 4 corners (0..1 of the picture: top-left, top-right, bottom-right,
+  // bottom-left as seen) or null. `passable(r,g,b)` lets a test ignore drawn overlays.
+  static findTable(src, passable) {
+    const sw = src.videoWidth || src.naturalWidth || src.width, sh = src.videoHeight || src.naturalHeight || src.height;
+    if (!sw || !sh) return null;
+    const W = 240, H = Math.max(40, Math.round(240 * sh / sw)), N = W * H;
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const cx = cv.getContext('2d', { willReadFrequently: true });
+    cx.drawImage(src, 0, 0, W, H);
+    const d = cx.getImageData(0, 0, W, H).data;
+    // 3x3 blur so camera grain doesn't break the cloth into pieces
+    const R = new Float32Array(N), G = new Float32Array(N), B = new Float32Array(N), pass = new Uint8Array(N);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+        const s = (yy * W + xx) * 4; r += d[s]; g += d[s + 1]; b += d[s + 2]; n++;
+      }
+      const i = y * W + x; R[i] = r / n; G[i] = g / n; B[i] = b / n;
+      if (passable) { const s = i * 4; pass[i] = passable(d[s], d[s + 1], d[s + 2]) ? 1 : 0; }
+    }
+    if (passable) {   // grow ignored marks by 2 px: the blur smears their edges
+      for (let k = 0; k < 2; k++) {
+        const p2 = pass.slice();
+        for (let i = 0; i < N; i++) if (pass[i]) { const x = i % W; if (x > 0) p2[i - 1] = 1; if (x < W - 1) p2[i + 1] = 1; if (i >= W) p2[i - W] = 1; if (i < N - W) p2[i + W] = 1; }
+        pass.set(p2);
+      }
+    }
+    const label = new Int32Array(N), stack = new Int32Array(N);
+    let best = null, id = 0;
+    const border = 2;
+    for (let gy = 1; gy < 10; gy++) for (let gx = 1; gx < 12; gx++) {
+      const seed = Math.round(H * (0.05 + 0.9 * gy / 10)) * W + Math.round(W * (0.05 + 0.9 * gx / 12));
+      if (label[seed] || pass[seed]) continue;
+      id++;
+      const sr = R[seed], sg = G[seed], sb = B[seed];
+      let sp = 0, area = 0, edge = 0; stack[sp++] = seed; label[seed] = id;
+      while (sp) {
+        const p = stack[--sp], x = p % W, y = (p / W) | 0;
+        area++;
+        if (x < border || y < border || x >= W - border || y >= H - border) edge++;
+        const nb = [x > 0 ? p - 1 : -1, x < W - 1 ? p + 1 : -1, y > 0 ? p - W : -1, y < H - 1 ? p + W : -1];
+        for (const q of nb) {
+          if (q < 0 || label[q]) continue;
+          // step to a neighbor only if it's close to this pixel AND not far from the seed color
+          const ok = pass[q] || ((pass[p] || Math.abs(R[q] - R[p]) + Math.abs(G[q] - G[p]) + Math.abs(B[q] - B[p]) < 16)
+            && Math.abs(R[q] - sr) + Math.abs(G[q] - sg) + Math.abs(B[q] - sb) < 75);
+          if (ok) { label[q] = id; stack[sp++] = q; }
+        }
+      }
+      const score = area * (edge > 6 ? 0.1 : 1);
+      if (area > N * 0.03 && (!best || score > best.score)) best = { id, score, area };
+    }
+    if (!best) return null;
+    // fill each row between its outermost cloth pixels (balls and drawn marks leave holes)
+    let tl = null, tr = null, br = null, bl = null;
+    for (let y = 0; y < H; y++) {
+      let x0 = -1, x1 = -1;
+      for (let x = 0; x < W; x++) if (label[y * W + x] === best.id) { if (x0 < 0) x0 = x; x1 = x; }
+      if (x0 < 0) continue;
+      for (const x of [x0, x1]) {
+        if (!tl || x + y < tl.x + tl.y) tl = { x, y };
+        if (!br || x + y > br.x + br.y) br = { x, y };
+        if (!tr || x - y > tr.x - tr.y) tr = { x, y };
+        if (!bl || x - y < bl.x - bl.y) bl = { x, y };
+      }
+    }
+    // pull each corner in a little: the cushion tops are cloth too, the playing surface is inside them
+    const c = [tl, tr, br, bl], mx = c.reduce((s, p) => s + p.x, 0) / 4, my = c.reduce((s, p) => s + p.y, 0) / 4;
+    return c.map(p => ({ x: (p.x + (mx - p.x) * 0.02 + 0.5) / W, y: (p.y + (my - p.y) * 0.02 + 0.5) / H }));
+  }
+
   // corners: 4 points normalized (0..1) in video space, ordered to match warped TL, TR, BR, BL
   setCalibration(calib) {
     this.calib = calib;
@@ -209,9 +307,9 @@ class BallDetector {
     const q = (arr, p) => arr.length ? arr[Math.min(arr.length - 1, Math.floor(arr.length * p))] : null;
     const lo = q(ratios, 0.04), hi = q(ratios, 0.96), d96 = q(dists, 0.96);
     const felt = { cr: fcr, cg: fcg, lum: flum, cells, ignore: [],
-      lumLo: lo ? Math.min(0.8, lo * 0.85) : 0.42,
-      lumHi: hi ? Math.max(1.15, hi * 1.12) : 1.8,
-      tol: d96 != null ? Math.min(0.08, Math.max(0.02, d96 * 1.6)) : 0.06 };
+      lumLo: lo ? Math.min(0.75, lo * 0.8) : 0.42,
+      lumHi: hi ? Math.max(1.22, hi * 1.15) : 1.8,
+      tol: d96 != null ? Math.min(0.08, Math.max(0.03, d96 * 1.8)) : 0.06 };
     this.calib.felt = felt;
     // anything non-cloth touching the edge right now (pocket mouths, rail corners)
     // is fixed scenery: ignore it from now on (grown by 1 px)
@@ -263,6 +361,7 @@ class BallDetector {
       if (!this.lostSince) this.lostSince = now;
       if (now - this.lostSince > 1500) { this.setLost('moved'); return; }
     } else { this.lostSince = 0; this.lost = null; }
+    this.cleanMask();
     this.findComponents();
     this.classify();
     if (this.waveEnabled) this.updateWave(now);
@@ -291,19 +390,37 @@ class BallDetector {
     if (felt.ignore) for (const i of felt.ignore) mask[i] = 0;
   }
 
-  afterMask(now) {
+  // Clean the "not cloth" picture before looking for balls:
+  //  1. smooth over a few frames with hysteresis, so a pixel only flips once it has clearly
+  //     changed (flickering grain and ball edges stop jumping around; a rolling ball still
+  //     flips its pixels within a few frames);
+  //  2. remove specks smaller than a ball's core (erode, then grow back).
+  // Everything after this (balls, people, motion) works on the cleaned picture.
+  cleanMask() {
     const { W, H, N } = this;
-    // Motion is judged on a SMOOTHED mask: a pixel only flips once it has clearly changed
-    // over a few frames (with hysteresis), so the flickering edge of a ball that is sitting
-    // still doesn't look like movement. A ball that really rolls flips its pixels within a
-    // few frames.
     if (!this.avgMask) { this.avgMask = new Float32Array(N); this.stableMask = new Uint8Array(N); this.avgMask.set(this.mask); this.stableMask.set(this.mask); }
     const avg = this.avgMask, stable = this.stableMask, raw = this.mask;
     for (let i = 0; i < N; i++) {
       const a = avg[i] += (raw[i] - avg[i]) * 0.45;
       if (a > 0.7) stable[i] = 1; else if (a < 0.3) stable[i] = 0;
     }
-    const mask = stable;
+    if (!this.tmpMask) this.tmpMask = new Uint8Array(N);
+    const er = this.tmpMask;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      er[i] = stable[i] && (x === 0 || stable[i - 1]) && (x === W - 1 || stable[i + 1])
+        && (y === 0 || stable[i - W]) && (y === H - 1 || stable[i + W]) ? 1 : 0;
+    }
+    const out = this.mask;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      out[i] = er[i] || (x > 0 && er[i - 1]) || (x < W - 1 && er[i + 1]) || (y > 0 && er[i - W]) || (y < H - 1 && er[i + W]) ? 1 : 0;
+    }
+  }
+
+  afterMask(now) {
+    const { W, H, N } = this;
+    const mask = this.mask;   // already cleaned
     // exclusion zones: around people/arms/cues now and in the previous frame
     const excl = this.excl;
     excl.fill(0);
@@ -736,7 +853,7 @@ class BallDetector {
       const [x, y] = P(u, v); k ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
     });
     ctx.closePath(); ctx.stroke();
-    for (const b of this.balls) {
+    for (const b of (this.showMarks ? this.balls : [])) {
       const [x, y] = P(b.cx, b.cy);
       ctx.strokeStyle = this.phase === 'still' ? '#2fd07a' : '#ffd23f';
       ctx.beginPath(); ctx.arc(x, y, 6 * devicePixelRatio * Math.sqrt(b.n), 0, 7); ctx.stroke();

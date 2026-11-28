@@ -30,7 +30,7 @@
 ## Shot clock by camera
 1. Clamp the phone at the side or corner of the table so the whole cloth is in view.
 2. Tap **Camera: on**. The first time, it walks you through table setup:
-   - If a **Camera zoom** slider shows, slide it until the table fills the picture. Then tap the 4 corners of the playing cloth, where the cushions meet at each corner pocket. While your finger is down, a magnifier shows exactly where the dot is; slide your finger to move the dot into the corner. Tap **Rotate** until the small preview shows the table long side left-to-right. With nobody leaning on the table, tap **Save**.
+   - The app finds the table by itself and outlines it. If the outline is off, drag a corner (a magnifier shows exactly where it is), or tap **Find table** to try again. If a **Camera zoom** slider shows, you can zoom in first so the table fills the picture. Tap **Rotate** until the small preview shows the table long side left-to-right. With nobody leaning on the table, tap **Save**.
    That's all: the table is saved.
    - Optional, for TV or colored ball sets: **Menu → Teach balls**, then tap the cue ball and the money ball on the screen. Without it, the app goes by standard ball colors, and with other sets the rack ends when you tap **Won rack** or **Rack over**.
 3. From then on:

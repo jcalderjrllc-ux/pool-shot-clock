@@ -371,7 +371,7 @@ function onDetector(type, snap) {
 }
 
 let lastInfo = 0, wasLost = false;
-const CALIB_VERSION = 3;   // v3: cloth thresholds learned at setup
+const CALIB_VERSION = 4;   // v4: table found automatically; old outlines are redone once
 const LOST_MSG = {
   turned: 'The phone was turned since the table was marked. Turn it back, or tap Calibrate table.',
   moved: "Can't find the table where it was marked. Point the phone at the table, or tap Calibrate table.",
@@ -410,8 +410,10 @@ const BALL_NAME = { cue: 'cue ball', eight: '8 ball', nine: '9 ball', ten: '10 b
 function openCalibration(mode = 'corners') {
   if (!stream) return;
   const saved = LS.get('calib', null);
-  cal.pts = saved ? saved.raw || [] : [];
+  cal.pts = saved && saved.v === CALIB_VERSION ? saved.raw || [] : [];
   cal.rot = saved ? saved.rot || 0 : 0;
+  cal.rotManual = false;
+  cal.found = null;
   const v = $('#calibVideo');
   v.srcObject = stream;
   v.play().catch(() => {});
@@ -419,6 +421,11 @@ function openCalibration(mode = 'corners') {
   setCalMode(mode);
   setupZoom();
   if (detector) detector.stop();
+  // first time (no saved corners): find the table by itself as soon as the camera has a picture
+  if (mode === 'corners' && cal.pts.length !== 4) {
+    const tryFind = (n = 0) => { if (v.videoWidth) findTableNow(); else if (n < 40) setTimeout(() => tryFind(n + 1), 100); };
+    setTimeout(tryFind, 300);
+  }
   const loop = () => { drawCalib(); cal.raf = requestAnimationFrame(loop); };
   cal.raf = requestAnimationFrame(loop);
 }
@@ -485,8 +492,12 @@ function drawCalib() {
     ctx.fillStyle = '#000'; ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'center'; ctx.fillText(i + 1, x, y + 4);
   });
   $('#calibMsg').textContent = cal.pts.length < 4
-    ? `Tap the 4 corners of the playing cloth — where the cushions meet at each corner pocket (${cal.pts.length}/4)`
-    : 'Drag a dot to adjust it. Yellow edge = top of the preview below. Then Save.';
+    ? (cal.found === false
+      ? `Couldn't find the table by itself — tap its 4 corners (${cal.pts.length}/4), or tap Find table again`
+      : `Tap the 4 corners of the playing cloth — where the cushions meet at each corner pocket (${cal.pts.length}/4)`)
+    : cal.found
+      ? 'Found the table. Check the outline sits on the cloth (drag a dot to fix it), then Save.'
+      : 'Drag a dot to adjust it. Then Save.';
   // warped preview
   if (o && detector) {
     const savedCal = detector.calib;
@@ -548,6 +559,29 @@ function applyZoom(z) {
   return t.applyConstraints({ advanced: [{ zoom: Number(z) }] }).catch(() => {});
 }
 
+// Find the cloth in the current camera picture and place the 4 corners on it.
+function findTableNow() {
+  const v = $('#calibVideo');
+  const c = v.videoWidth ? BallDetector.findTable(v) : null;
+  if (!c) { cal.found = false; cal.pts = []; return; }
+  cal.found = true;
+  cal.pts = c;
+  autoRotate();
+}
+
+// Which way does the table run? Seen from an end, the far rail looks long and the long
+// rails look short; work out the real shape from the perspective so the long side is
+// always the long side. Only acts when the answer is clear; Rotate still overrides.
+function autoRotate() {
+  if (cal.rotManual || cal.pts.length !== 4) return;
+  const v = $('#calibVideo'), vw = v.videoWidth, vh = v.videoHeight;
+  if (!vw) return;
+  const keep = cal.rot; cal.rot = 0;
+  const o = orderedCorners(); cal.rot = keep;
+  const r = BallDetector.realAspect(o.map(p => ({ x: p.x * vw, y: p.y * vh })), vw, vh);
+  if (r < 0.7) cal.rot = 1; else if (r > 1.4) cal.rot = 0;
+}
+
 function calPointer(e) {
   const c = $('#calibCanvas'), r = c.getBoundingClientRect(), vr = videoContentRect();
   const x = (e.clientX - r.left - vr.x) / vr.w, y = (e.clientY - r.top - vr.y) / vr.h;
@@ -561,7 +595,7 @@ function initCalibration() {
     if (cal.mode === 'teach') { teachTap(calPointer(e)); return; }
     const p = calPointer(e), vr = videoContentRect();
     cal.drag = cal.pts.findIndex(q => Math.hypot((q.x - p.x) * vr.w, (q.y - p.y) * vr.h) < 40);
-    if (cal.drag < 0 && cal.pts.length < 4) { cal.pts.push(p); cal.drag = cal.pts.length - 1; }
+    if (cal.drag < 0 && cal.pts.length < 4) { cal.pts.push(p); cal.drag = cal.pts.length - 1; if (cal.pts.length === 4) autoRotate(); }
     if (cal.drag >= 0) { cal.dragFrom = p; cal.dotFrom = { ...cal.pts[cal.drag] }; showLoupe(e); }
     c.setPointerCapture(e.pointerId);
   });
@@ -577,12 +611,12 @@ function initCalibration() {
   const endDrag = () => { cal.drag = -1; $('#loupe').classList.add('hidden'); };
   c.addEventListener('pointerup', endDrag);
   c.addEventListener('pointercancel', endDrag);
-  $('#calReset').onclick = () => { cal.pts = []; };
+  $('#calReset').onclick = findTableNow;
   $('#camZoom').oninput = e => {
     applyZoom(e.target.value);
     if (cal.pts.length) { cal.pts = []; toast('Zoom changed — tap the corners again'); }
   };
-  $('#calSwap').onclick = () => { cal.rot = (cal.rot + 1) % 4; };
+  $('#calSwap').onclick = () => { cal.rot = (cal.rot + 1) % 4; cal.rotManual = true; };
   $('#calCancel').onclick = closeCalibration;
   $('#calDone').onclick = () => {
     const o = orderedCorners();
@@ -710,6 +744,7 @@ function init() {
   $('#btnCalib').onclick = openCalibration;
   $('#btnDebug').onclick = () => {
     debugOn = !debugOn;
+    if (detector) detector.showMarks = debugOn;
     $('#debugCanvas').classList.toggle('hidden', !debugOn);
     $('#debugTune').classList.toggle('hidden', !debugOn);
   };
