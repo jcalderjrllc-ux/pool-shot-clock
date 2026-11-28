@@ -29,7 +29,7 @@ class BallDetector {
     this.label = new Int32Array(N);
     this.stack = new Int32Array(N);
     this.excl = new Uint8Array(N);
-    this.staticAge = new Uint16Array(N);   // frames a pixel has been part of an edge blob
+    this.stillness = new Float32Array(N);  // 0..1: how steadily a pixel has been not-cloth (time-based)
     this.ref = new Uint8Array(N).fill(2);   // 0/1 mask value, 2 = unknown
     this.xorPrev = new Uint8Array(N);
     this.xorNow = new Uint8Array(N);
@@ -66,7 +66,10 @@ class BallDetector {
     this.lost = null;
     this.lostSince = 0;
     this.lastRebase = 0;
-    this.staticAge.fill(0);
+    this.stillness.fill(0);
+    this.avgMask = null;
+    this.lastProcAt = 0;
+    this.fps = 0;
     this.waveState = null;
     this.waveCooldown = 0;
     this.waveInfo = null;
@@ -228,7 +231,7 @@ class BallDetector {
     const ign = new Set();
     for (let i = 0; i < N; i++) if (edgeIds.has(label[i])) {
       const x = i % W, y = (i / W) | 0;
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
         const xx = x + dx, yy = y + dy;
         if (xx >= 0 && yy >= 0 && xx < W && yy < H) ign.add(yy * W + xx);
       }
@@ -241,6 +244,10 @@ class BallDetector {
   // ---------- per-frame ----------
   process(now) {
     if (!this.calib || !this.calib.felt || !this.grab()) return;
+    const dt = this.lastProcAt ? Math.min(1000, now - this.lastProcAt) : this.interval;
+    this.lastProcAt = now;
+    this.dt = dt;
+    this.fps = this.fps ? this.fps * 0.9 + (1000 / dt) * 0.1 : 1000 / dt;
     // Phone turned (upright <-> sideways) since the table was marked? Then the marked
     // corners point at the wrong part of the picture.
     const aspect = this.vw / this.vh;
@@ -285,12 +292,24 @@ class BallDetector {
   }
 
   afterMask(now) {
-    const { W, H, N, mask } = this;
+    const { W, H, N } = this;
+    // Motion is judged on a SMOOTHED mask: a pixel only flips once it has clearly changed
+    // over a few frames (with hysteresis), so the flickering edge of a ball that is sitting
+    // still doesn't look like movement. A ball that really rolls flips its pixels within a
+    // few frames.
+    if (!this.avgMask) { this.avgMask = new Float32Array(N); this.stableMask = new Uint8Array(N); this.avgMask.set(this.mask); this.stableMask.set(this.mask); }
+    const avg = this.avgMask, stable = this.stableMask, raw = this.mask;
+    for (let i = 0; i < N; i++) {
+      const a = avg[i] += (raw[i] - avg[i]) * 0.45;
+      if (a > 0.7) stable[i] = 1; else if (a < 0.3) stable[i] = 0;
+    }
+    const mask = stable;
     // exclusion zones: around people/arms/cues now and in the previous frame
     const excl = this.excl;
     excl.fill(0);
     const pad = Math.ceil(this.diam * 1.6);
-    const rects = this.occluders.map(o => o.rect);
+    // also around things treated as part of the room: their flickering edges aren't ball movement
+    const rects = this.occluders.map(o => o.rect).concat(this.comps.filter(c => c.kind === 'scenery').map(c => c.rect));
     for (const r of rects.concat(this.prevOccRects)) {
       const x0 = Math.max(0, r[0] - pad), x1 = Math.min(W - 1, r[2] + pad);
       const y0 = Math.max(0, r[1] - pad), y1 = Math.min(H - 1, r[3] + pad);
@@ -319,7 +338,8 @@ class BallDetector {
 
     // visibility
     const occArea = this.occluders.reduce((s, o) => s + o.area, 0);
-    const visibleNow = occArea / N < 0.012;
+    this.occFrac = occArea / N;
+    const visibleNow = this.occFrac < 0.03;
     if (visibleNow && !this.visible) this.visibleSince = now;
     if (!visibleNow) this.wasHidden = true;
     this.visible = visibleNow;
@@ -520,23 +540,23 @@ class BallDetector {
   // A blob reaching in from the edge that hasn't changed for ~10 s is part of the room
   // (a rail or pocket inside the marked corners, a chalk cube), not a person.
   // It stops being ignored the moment those pixels turn back into cloth.
+  // Measured in seconds (not frames, so a slow phone isn't slower to learn) and averaged,
+  // so edge pixels that flicker on and off don't restart the count. About 6-7 s of
+  // sitting still is enough.
   isStaticBlob(c) {
-    const { W, label, staticAge } = this;
-    const old = Math.round(10000 / this.interval);
+    const { W, label, stillness } = this;
     let n = 0, s = 0;
     for (let y = c.rect[1]; y <= c.rect[3]; y++) for (let x = c.rect[0]; x <= c.rect[2]; x++) {
       const i = y * W + x;
       if (label[i] !== c.id) continue;
-      n++; if (staticAge[i] >= old) s++;
+      n++; s += stillness[i];
     }
-    return n > 0 && s / n > 0.85;
+    return n > 0 && s / n > 0.8;
   }
   updateStaticAge() {
-    const { N, label, staticAge } = this;
-    const edgeIds = new Set(this.comps.filter(c => c.kind === 'occ' || c.kind === 'scenery').map(c => c.id));
-    for (let i = 0; i < N; i++) {
-      if (edgeIds.has(label[i])) { if (staticAge[i] < 65000) staticAge[i]++; } else staticAge[i] = 0;
-    }
+    const { N, mask, stillness } = this;
+    const a = Math.min(1, (this.dt || this.interval) / 4000);   // ~4 s time constant
+    for (let i = 0; i < N; i++) stillness[i] += ((mask[i] ? 1 : 0) - stillness[i]) * a;
   }
 
   // ---------- taught balls ----------

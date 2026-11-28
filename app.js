@@ -257,12 +257,12 @@ function paintClock() {
     case 'expired': n = 0; msg = 'TIME'; break;
     case 'waiting':
       n = nextDuration();
-      msg = camOn ? (detector && detector.lost ? "Camera can't find the table" : detector && !detector.visible ? 'Something is in the way (red box). Anything that sits still there is ignored after 10 s.' : 'Waiting for balls to stop')
+      msg = camOn ? (detector && detector.lost ? "Camera can't find the table" : detector && !detector.visible ? 'Something is in the way (red box). Anything that sits still there is ignored after a few seconds.' : 'Waiting for balls to stop')
         : 'Tap to start';
       break;
     default:
       n = breakSeconds();
-      msg = camOn ? (detector && detector.lost ? "Camera can't find the table" : 'Waiting for the break') : `Tap after the break (${breakSeconds()} s)`;
+      msg = camOn ? (detector && detector.lost ? "Camera can't find the table" : detector && !detector.visible ? 'Something is in the way (red box). Anything that sits still there is ignored after a few seconds.' : 'Waiting for the break') : `Tap after the break (${breakSeconds()} s)`;
   }
   num.textContent = n;
   st.textContent = msg;
@@ -397,9 +397,9 @@ function onDetectorFrame() {
     `<span>Balls: <b>${d.count}</b></span>` +
     `<span>Balls: <b class="${d.phase === 'still' ? 'ok' : 'bad'}">${d.phase === 'still' ? 'still' : 'moving'}</b></span>` +
     `<span>View: <b class="${d.visible ? 'ok' : 'bad'}">${d.visible ? 'clear' : 'blocked'}</b></span>` +
-    (debugOn ? `<span>motion ${d.motionPix}/${Math.round(d.motionT)} · ball ${d.diam.toFixed(1)}px</span>` : '') +
+    (debugOn ? `<span>motion ${d.motionPix}/${Math.round(d.motionT)} · ball ${d.diam.toFixed(1)}px · ${Math.round(d.fps)} fps · blocked ${((d.occFrac || 0) * 100).toFixed(1)}% (needs under 3)</span>` : '') +
     moneyTxt;
-  if (C.state === 'waiting') paintClock();
+  if (C.state === 'waiting' || C.state === 'idle') paintClock();
 }
 
 // ================= calibration =================
