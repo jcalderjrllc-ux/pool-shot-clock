@@ -68,6 +68,8 @@ class BallDetector {
     this.lastRebase = 0;
     this.stillness.fill(0);
     this.avgMask = null;
+    this.hasPrevRaw = false;
+    this.needsRealign = false;
     this.lastProcAt = 0;
     this.fps = 0;
     this.waveState = null;
@@ -394,12 +396,24 @@ class BallDetector {
     if (!this.refGray || this.refGray.gw !== cur.gw || this.refGray.gh !== cur.gh) { if (this.visible && !this.lost) this.refGray = cur; return; }
     const s = BallDetector.measureShift(this.refGray, cur);
     const moved = Math.hypot(s.dx, s.dy);
+    if (!s.atEdge && moved < 0.6) {
+      // view matches the reference where it is: if we were unsure, it's lined up again
+      const okLevel = Math.max(0.03, 2.5 * (this.refNoise || 0.012));
+      if (this.needsRealign) {
+        if (s.s0 < okLevel) { this.needsRealign = false; this.lost = null; this.lostSince = 0; this.stillMask = null; this.wasHidden = false; }
+      } else {
+        this.refNoise = this.refNoise ? Math.min(this.refNoise, s.s0) : s.s0;
+      }
+      return;
+    }
     if (!s.atEdge && moved >= 0.6 && s.s < s.s0 * 0.85) {
       const ddx = s.dx / cur.gw, ddy = s.dy / cur.gh;
       this.applyCorners(this.calib.corners.map(p => ({ x: p.x + ddx, y: p.y + ddy })), cur, 'nudged');
     } else if (this.lost === 'moved' || s.atEdge) {
       const found = BallDetector.findTable(this.video);
-      if (found) {
+      // only trust it if it's about the same size as the table we had (not a slice of it)
+      const area = q => Math.abs(q.reduce((a, p, i) => { const n = q[(i + 1) % q.length]; return a + p.x * n.y - n.x * p.y; }, 0)) / 2;
+      if (found && area(found) > area(this.calib.corners) * 0.6 && area(found) < area(this.calib.corners) * 1.6) {
         const r = this.calib.rot || 0;
         this.applyCorners(found.slice(r).concat(found.slice(0, r)), cur, 'refound');
       }
@@ -411,6 +425,10 @@ class BallDetector {
     this.ref.fill(2); this.xorPrev.fill(0); this.avgMask = null; this.stillness.fill(0);
     this.lost = null; this.lostSince = 0;
     this.refGray = cur;
+    // the old snapshot of the table was taken through the old outline: comparing against it
+    // would look like balls moved. Start fresh — and never touch the shot clock here.
+    this.stillMask = null; this.wasHidden = false; this.hasPrevRaw = false;
+    this.needsRealign = false;
     this.emit('realigned', { how });
   }
 
@@ -419,9 +437,21 @@ class BallDetector {
     if (!this.calib || !this.calib.felt) return;
     // right after a tap the phone is still shaking: look again once it settles
     if (now < (this.suppressUntil || 0)) {
-      this.ref.fill(2); this.xorPrev.fill(0); this.avgMask = null; this.lostSince = 0;
+      this.ref.fill(2); this.xorPrev.fill(0); this.avgMask = null; this.lostSince = 0; this.hasPrevRaw = false;
       this.nextNudgeCheck = this.suppressUntil;
       return;
+    }
+    // After the view jumped, watch nothing (the shot clock just keeps counting) until the
+    // outline is confirmed back on the table: re-lined up, or the phone put back.
+    if (this.needsRealign) {
+      this.ref.fill(2); this.xorPrev.fill(0); this.avgMask = null; this.hasPrevRaw = false;
+      if (now >= (this.nextNudgeCheck || 0)) { this.nextNudgeCheck = now + 1000; this.checkNudge(); }
+      if (this.needsRealign) {
+        this.visible = false; this.wasHidden = true;
+        if (now - this.realignSince > 3000) this.lost = 'moved';
+        if (this.onFrame) this.onFrame();
+        return;
+      }
     }
     // every few seconds while the table is calm (and right after a tap), make sure the
     // outline still sits on the table
@@ -442,6 +472,20 @@ class BallDetector {
       return;
     }
     this.computeMask();
+    // The whole view jumped since the last frame (phone knocked or bumped)? That is the
+    // camera moving, not the balls: never let it touch the shot clock. Let things settle,
+    // then re-line up the outline.
+    if (!this.prevRaw) this.prevRaw = new Uint8Array(this.N);
+    let jump = 0;
+    for (let i = 0; i < this.N; i++) if (this.mask[i] !== this.prevRaw[i]) jump++;
+    const hadPrev = this.hasPrevRaw;
+    this.prevRaw.set(this.mask); this.hasPrevRaw = true;
+    if (hadPrev && jump > this.N * 0.08) {
+      this.suppressUntil = now + 1500; this.nextNudgeCheck = now + 1500;
+      this.ref.fill(2); this.xorPrev.fill(0); this.avgMask = null; this.motionFrames = 0; this.lostSince = 0;
+      this.needsRealign = true; this.realignSince = now;
+      return;
+    }
     // Phone moved or bumped? Then most of the marked area is no longer cloth.
     let notCloth = 0;
     for (let i = 0; i < this.N; i++) notCloth += this.mask[i];
@@ -538,6 +582,14 @@ class BallDetector {
     this.xorPrev.set(xorNow);
     const base = this.diam * (12 - this.motionK) / 3;
     const T = Math.max(4, base);
+    // The whole view jumped (phone knocked or bumped): that is the camera moving, not the
+    // balls. Never let it touch the shot clock; let things settle, then re-line up.
+    if (count > N * 0.08) {
+      this.suppressUntil = now + 1500; this.nextNudgeCheck = now + 1500;
+      this.ref.fill(2); this.xorPrev.fill(0); this.avgMask = null; this.motionFrames = 0;
+      this.motionPix = count; this.motionT = T;
+      return;
+    }
     const motion = count > T;
     this.motionPix = count; this.motionT = T;
 
