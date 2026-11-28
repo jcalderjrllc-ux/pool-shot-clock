@@ -496,14 +496,16 @@ function drawCalib() {
     ctx.fillStyle = '#ffd23f'; ctx.beginPath(); ctx.arc(x, y, 10, 0, 7); ctx.fill();
     ctx.fillStyle = '#000'; ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'center'; ctx.fillText(i + 1, x, y + 4);
   });
-  $('#calibMsg').textContent = cal.pts.length < 4
+  $('#calibMsg').textContent = cal.zooming ? 'Zooming… the table will be found again when you let go.'
+    : cal.pts.length < 4
     ? (cal.found === false
-      ? `Couldn't find the table by itself — tap its 4 corners (${cal.pts.length}/4), or tap Find table again`
+      ? `Couldn't find the table — point the camera so the whole table is in view and tap Find table, or tap its 4 corners (${cal.pts.length}/4)`
       : `Tap the 4 corners of the playing cloth — where the cushions meet at each corner pocket (${cal.pts.length}/4)`)
     : cal.found
       ? 'Found the table. Check the outline sits on the cloth (drag a dot to fix it), then Save.'
       : 'Drag a dot to adjust it. Then Save.';
-  // warped preview
+  // warped preview (cleared when there's no outline, so it never shows an old one)
+  if (!o) { const pc = $('#warpPreview'); pc.getContext('2d').clearRect(0, 0, pc.width, pc.height); }
   if (o && detector) {
     const savedCal = detector.calib;
     detector.calib = { corners: o };
@@ -617,9 +619,14 @@ function initCalibration() {
   c.addEventListener('pointerup', endDrag);
   c.addEventListener('pointercancel', endDrag);
   $('#calReset').onclick = findTableNow;
+  // Zooming changes the whole picture, so the outline is redone: the table is found again
+  // by itself half a second after the slider stops moving.
+  let zoomT = 0;
   $('#camZoom').oninput = e => {
     applyZoom(e.target.value);
-    if (cal.pts.length) { cal.pts = []; toast('Zoom changed — tap the corners again'); }
+    cal.pts = []; cal.found = null; cal.zooming = true;
+    clearTimeout(zoomT);
+    zoomT = setTimeout(() => { cal.zooming = false; findTableNow(); }, 600);
   };
   $('#calSwap').onclick = () => { cal.rot = (cal.rot + 1) % 4; cal.rotManual = true; };
   $('#calCancel').onclick = closeCalibration;
