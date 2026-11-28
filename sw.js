@@ -1,6 +1,6 @@
 // Offline support: try the network first (so updates arrive on their own),
 // fall back to the cached copy when offline or the network is slow.
-const VERSION = 'psc-v26';
+const VERSION = 'psc-v27';   // keep in step with APP_VERSION in app.js
 const FILES = ['./', './index.html', './style.css', './rack.js', './audio.js', './detector.js', './app.js',
   './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png',
   './icons/apple-touch-icon.png', './keepawake.mp4', './keepawake.webm'];

@@ -1,6 +1,10 @@
 'use strict';
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
+// Shown on the start screen and in the Menu, so it's easy to tell which copy is running.
+// Keep in step with VERSION in sw.js.
+const APP_VERSION = '27';
+
 const LS = {
   get(k, d) { try { const v = localStorage.getItem('psc.' + k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
   set(k, v) { localStorage.setItem('psc.' + k, JSON.stringify(v)); },
@@ -700,6 +704,7 @@ function toast(msg) {
 }
 
 function init() {
+  document.querySelectorAll('.appver').forEach(e => { e.textContent = APP_VERSION; });
   initSetup();
   initCalibration();
   $$('.player .btn.win').forEach(b => b.addEventListener('click', () => tapWinner(Number(b.closest('.player').dataset.i))));
