@@ -8,6 +8,7 @@ window.SIM = (() => {
   const R = 1.125; // ball radius, table units (table is 100 x 50)
   let balls = [];   // {num, u, v, tu, tv, t0, dur, fromU, fromV, gone}
   let cloth = ['#16704a', '#1c8a58'];
+  let shift = [0, 0];
   let pal = null;   // optional custom ball colors {num: color}, 0 = cue
   let actor = null;   // { mode: 'wave' | 'stroke' | 'railstroke' | 'walk', t0 }
   const seg = (u1, v1, u2, v2, widthUnits, color) => {
@@ -86,7 +87,8 @@ window.SIM = (() => {
   function draw() {
     const now = performance.now();
     person += (personTarget - person) * 0.15;
-    ctx.fillStyle = '#3a2a1c'; ctx.fillRect(0, 0, 640, 360);
+    ctx.setTransform(1, 0, 0, 1, shift[0], shift[1]);   // camera nudged = whole picture slides
+    ctx.fillStyle = '#3a2a1c'; ctx.fillRect(-60, -60, 760, 480);
     // rails
     const c = [[0, 0], [100, 0], [100, 50], [0, 50]].map(([u, v]) => proj(u, v));
     ctx.fillStyle = '#5a3a20'; ctx.beginPath();
@@ -115,6 +117,7 @@ window.SIM = (() => {
       ctx.beginPath(); ctx.ellipse(330, 380, 110, 60 + 150 * person, 0, 0, 7); ctx.fill();
     }
     drawActor(now);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(noise, -Math.random() * 60, -Math.random() * 40);
     if (!manual) requestAnimationFrame(draw);
   }
@@ -129,6 +132,7 @@ window.SIM = (() => {
     canvas: cv,
     palette: p => { pal = p; },
     cloth: (a, b) => { cloth = [a, b || a]; },
+    nudge: (dx, dy) => { shift = [shift[0] + dx, shift[1] + dy]; },
     // corners marked a bit outside the cloth on one side (rail shows inside the outline)
     sloppyCorners: (du = -4) => [[du, 0], [100, 0], [100, 50], [du, 50]].map(([u, v]) => { const [x, y] = proj(u, v); return { x: x / 640, y: y / 360 }; }),
     act: mode => { actor = mode ? { mode, t0: performance.now() } : null; },
@@ -151,8 +155,9 @@ window.TEST = (() => {
     SIM.manual(); SIM.rack(game);
     detector = new BallDetector(SIM.canvas);
     detector.onEvent = (t, s) => {
-      const row = [ts(), t, s ? 'n=' + s.count : '', s ? 'cl=' + s.clustered.toFixed(2) : '',
-        s ? s.balls.map(b => b.cls).filter(Boolean).join('/') : '', C.state];
+      const snap = s && s.balls ? s : null;
+      const row = [ts(), t, snap ? 'n=' + snap.count : (s && s.how) || '', snap ? 'cl=' + snap.clustered.toFixed(2) : '',
+        snap ? snap.balls.map(b => b.cls).filter(Boolean).join('/') : '', C.state];
       onDetector(t, s); row.push('->' + C.state); ev.push(row);
     };
     detector.onFrame = () => {};

@@ -341,6 +341,11 @@ function moneyBall() {
 function onDetector(type, snap) {
   if (M.over) return;
   if (type === 'wave') { cameraExtension(); return; }
+  if (type === 'realigned') {
+    LS.set('calib', detector.calib);
+    toast(snap.how === 'refound' ? 'Camera moved — found the table again' : 'Camera nudged — outline lined back up');
+    return;
+  }
   if (type === 'motion') {
     if (C.state === 'running' || C.state === 'expired') toWaiting();   // shot taken: cancel
     return;
@@ -715,6 +720,9 @@ function startAwakeVideo() {
   }
   if (awakeVideo.paused) awakeVideo.play().then(() => { if (!wakeLock) awakeHow = 'video'; }).catch(() => {});
 }
+// Any touch on the screen shakes a mounted phone a little: the camera ignores the
+// next 1.5 s, then re-checks that the outline still sits on the table.
+document.addEventListener('pointerdown', () => { if (camOn && detector && detector.running) detector.quiet(1500); }, { passive: true, capture: true });
 ['pointerdown', 'touchend', 'click'].forEach(ev =>
   document.addEventListener(ev, () => { if (!wakeLock) keepAwake(); }, { passive: true, capture: true }));
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });

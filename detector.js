@@ -336,12 +336,100 @@ class BallDetector {
     }
     felt.ignore = Array.from(ign);
     this.reset();
+    this.refGray = this.smallGray();   // reference picture for spotting a nudged phone
     return felt;
+  }
+
+  // ---------- phone nudged (someone tapped the screen, bumped the stand) ----------
+  // Ignore the camera for a moment, e.g. right after a tap: the shake isn't ball movement.
+  quiet(ms) { this.suppressUntil = performance.now() + ms; }
+
+  // Small grayscale copy of the whole camera picture, brightness-normalized.
+  smallGray() {
+    const vw = this.video.videoWidth || this.video.width, vh = this.video.videoHeight || this.video.height;
+    if (!vw || !vh) return null;
+    const gw = 160, gh = Math.max(20, Math.round(160 * vh / vw));
+    if (!this.gcv) { this.gcv = document.createElement('canvas'); this.gctx = this.gcv.getContext('2d', { willReadFrequently: true }); }
+    if (this.gcv.width !== gw || this.gcv.height !== gh) { this.gcv.width = gw; this.gcv.height = gh; }
+    this.gctx.drawImage(this.video, 0, 0, gw, gh);
+    const d = this.gctx.getImageData(0, 0, gw, gh).data, g = new Float32Array(gw * gh);
+    let sum = 0;
+    for (let i = 0; i < g.length; i++) { g[i] = d[i * 4] + d[i * 4 + 1] + d[i * 4 + 2]; sum += g[i]; }
+    const mean = sum / g.length || 1;
+    for (let i = 0; i < g.length; i++) g[i] /= mean;
+    return { g, gw, gh };
+  }
+
+  // How far has the picture slid since the reference? Tries every shift up to 12 px
+  // (of 160) each way and keeps the best match, refined to a fraction of a pixel.
+  static measureShift(ref, cur) {
+    const { gw, gh } = cur, R = 12;
+    const sad = (dx, dy) => {
+      let s = 0, n = 0;
+      for (let y = R; y < gh - R; y += 2) for (let x = R; x < gw - R; x += 2) {
+        s += Math.abs(cur.g[(y + dy) * gw + x + dx] - ref.g[y * gw + x]); n++;
+      }
+      return s / n;
+    };
+    let best = { dx: 0, dy: 0, s: Infinity };
+    const s0 = sad(0, 0);
+    for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
+      const s = dx || dy ? sad(dx, dy) : s0;
+      if (s < best.s) best = { dx, dy, s };
+    }
+    const sub = (a, b, c) => { const den = a - 2 * b + c; return den > 0 ? (a - c) / (2 * den) : 0; };
+    let fx = best.dx, fy = best.dy;
+    if (Math.abs(best.dx) < R && Math.abs(best.dy) < R) {
+      fx += sub(sad(best.dx - 1, best.dy), best.s, sad(best.dx + 1, best.dy));
+      fy += sub(sad(best.dx, best.dy - 1), best.s, sad(best.dx, best.dy + 1));
+    }
+    return { dx: fx, dy: fy, s: best.s, s0, atEdge: Math.abs(best.dx) === R || Math.abs(best.dy) === R };
+  }
+
+  // Compare the live picture with the reference and slide the outline to match.
+  // If the view moved too far for that, find the table again from scratch.
+  checkNudge() {
+    const cur = this.smallGray();
+    if (!cur) return;
+    if (!this.refGray || this.refGray.gw !== cur.gw || this.refGray.gh !== cur.gh) { if (this.visible && !this.lost) this.refGray = cur; return; }
+    const s = BallDetector.measureShift(this.refGray, cur);
+    const moved = Math.hypot(s.dx, s.dy);
+    if (!s.atEdge && moved >= 0.6 && s.s < s.s0 * 0.85) {
+      const ddx = s.dx / cur.gw, ddy = s.dy / cur.gh;
+      this.applyCorners(this.calib.corners.map(p => ({ x: p.x + ddx, y: p.y + ddy })), cur, 'nudged');
+    } else if (this.lost === 'moved' || s.atEdge) {
+      const found = BallDetector.findTable(this.video);
+      if (found) {
+        const r = this.calib.rot || 0;
+        this.applyCorners(found.slice(r).concat(found.slice(0, r)), cur, 'refound');
+      }
+    }
+  }
+  applyCorners(corners, cur, how) {
+    this.calib.corners = corners;
+    this.map = null;
+    this.ref.fill(2); this.xorPrev.fill(0); this.avgMask = null; this.stillness.fill(0);
+    this.lost = null; this.lostSince = 0;
+    this.refGray = cur;
+    this.emit('realigned', { how });
   }
 
   // ---------- per-frame ----------
   process(now) {
-    if (!this.calib || !this.calib.felt || !this.grab()) return;
+    if (!this.calib || !this.calib.felt) return;
+    // right after a tap the phone is still shaking: look again once it settles
+    if (now < (this.suppressUntil || 0)) {
+      this.ref.fill(2); this.xorPrev.fill(0); this.avgMask = null; this.lostSince = 0;
+      this.nextNudgeCheck = this.suppressUntil;
+      return;
+    }
+    // every few seconds while the table is calm (and right after a tap), make sure the
+    // outline still sits on the table
+    if (now >= (this.nextNudgeCheck || 0) && (this.phase === 'still' || this.lost === 'moved' || !this.visible)) {
+      this.nextNudgeCheck = now + 2500;
+      this.checkNudge();
+    }
+    if (!this.grab()) return;
     const dt = this.lastProcAt ? Math.min(1000, now - this.lastProcAt) : this.interval;
     this.lastProcAt = now;
     this.dt = dt;
@@ -444,7 +532,7 @@ class BallDetector {
       xorNow[i] = x;
       // a changed pixel counts only if it was also changed last frame (kills flicker),
       // except right after the reference was reset
-      if (x && (xorPrev[i] || this.freshRef)) count++;
+      if (x) count++;   // flicker is already smoothed out of the mask (cleanMask)
     }
     this.freshRef = false;
     this.xorPrev.set(xorNow);
@@ -462,14 +550,15 @@ class BallDetector {
     this.visible = visibleNow;
 
     if (motion) {
-      // two motion hits within 400 ms = real movement (one alone may be a glitch)
-      this.motionFrames = now - this.lastHitAt < 400 ? this.motionFrames + 1 : 1;
+      // two hits within 0.7 s, or one big one = real movement (one small blip alone may be a glitch)
+      this.motionFrames = now - this.lastHitAt < 700 ? this.motionFrames + 1 : 1;
+      if (count > T * 2.5) this.motionFrames = Math.max(this.motionFrames, 2);
       this.lastHitAt = now;
       for (let i = 0; i < N; i++) ref[i] = excl[i] ? 2 : mask[i];
       this.xorPrev.fill(0);
       this.freshRef = true;
     } else {
-      if (now - this.lastHitAt >= 400) this.motionFrames = 0;
+      if (now - this.lastHitAt >= 700) this.motionFrames = 0;
       // after 2 s of calm, re-base so tiny leftovers (a ball settling 1 px) don't add up
       if (this.phase === 'still' && now - this.lastRebase > 2000) {
         this.lastRebase = now;
