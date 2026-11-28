@@ -257,7 +257,7 @@ function paintClock() {
     case 'expired': n = 0; msg = 'TIME'; break;
     case 'waiting':
       n = nextDuration();
-      msg = camOn ? (detector && detector.lost ? "Camera can't find the table" : detector && !detector.visible ? 'Waiting for a clear view of the balls' : 'Waiting for balls to stop')
+      msg = camOn ? (detector && detector.lost ? "Camera can't find the table" : detector && !detector.visible ? 'Something is in the way (red box). Anything that sits still there is ignored after 10 s.' : 'Waiting for balls to stop')
         : 'Tap to start';
       break;
     default:
@@ -371,7 +371,7 @@ function onDetector(type, snap) {
 }
 
 let lastInfo = 0, wasLost = false;
-const CALIB_VERSION = 2;
+const CALIB_VERSION = 3;   // v3: cloth thresholds learned at setup
 const LOST_MSG = {
   turned: 'The phone was turned since the table was marked. Turn it back, or tap Calibrate table.',
   moved: "Can't find the table where it was marked. Point the phone at the table, or tap Calibrate table.",

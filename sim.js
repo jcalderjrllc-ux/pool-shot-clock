@@ -7,6 +7,7 @@ window.SIM = (() => {
   const ctx = cv.getContext('2d');
   const R = 1.125; // ball radius, table units (table is 100 x 50)
   let balls = [];   // {num, u, v, tu, tv, t0, dur, fromU, fromV, gone}
+  let cloth = ['#16704a', '#1c8a58'];
   let pal = null;   // optional custom ball colors {num: color}, 0 = cue
   let actor = null;   // { mode: 'wave' | 'stroke' | 'railstroke' | 'walk', t0 }
   const seg = (u1, v1, u2, v2, widthUnits, color) => {
@@ -90,7 +91,7 @@ window.SIM = (() => {
     const c = [[0, 0], [100, 0], [100, 50], [0, 50]].map(([u, v]) => proj(u, v));
     ctx.fillStyle = '#5a3a20'; ctx.beginPath();
     ctx.moveTo(c[0][0] - 20, c[0][1] - 14); ctx.lineTo(c[1][0] + 20, c[1][1] - 14); ctx.lineTo(c[2][0] + 26, c[2][1] + 20); ctx.lineTo(c[3][0] - 26, c[3][1] + 20); ctx.fill();
-    const g = ctx.createLinearGradient(0, 60, 0, 330); g.addColorStop(0, '#16704a'); g.addColorStop(1, '#1c8a58');
+    const g = ctx.createLinearGradient(0, 60, 0, 330); g.addColorStop(0, cloth[0]); g.addColorStop(1, cloth[1]);
     ctx.fillStyle = g; ctx.beginPath(); c.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.fill();
     // balls
     for (const b of balls) {
@@ -127,6 +128,9 @@ window.SIM = (() => {
     balls: () => balls,
     canvas: cv,
     palette: p => { pal = p; },
+    cloth: (a, b) => { cloth = [a, b || a]; },
+    // corners marked a bit outside the cloth on one side (rail shows inside the outline)
+    sloppyCorners: (du = -4) => [[du, 0], [100, 0], [100, 50], [du, 50]].map(([u, v]) => { const [x, y] = proj(u, v); return { x: x / 640, y: y / 360 }; }),
     act: mode => { actor = mode ? { mode, t0: performance.now() } : null; },
     // where a ball is in the camera picture, 0..1
     where: num => { const b = balls.find(x => x.num === num && !x.gone); if (!b) return null; const [x, y] = proj(b.u, b.v); return { x: x / 640, y: y / 360 }; },

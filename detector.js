@@ -29,6 +29,7 @@ class BallDetector {
     this.label = new Int32Array(N);
     this.stack = new Int32Array(N);
     this.excl = new Uint8Array(N);
+    this.staticAge = new Uint16Array(N);   // frames a pixel has been part of an edge blob
     this.ref = new Uint8Array(N).fill(2);   // 0/1 mask value, 2 = unknown
     this.xorPrev = new Uint8Array(N);
     this.xorNow = new Uint8Array(N);
@@ -65,6 +66,7 @@ class BallDetector {
     this.lost = null;
     this.lostSince = 0;
     this.lastRebase = 0;
+    this.staticAge.fill(0);
     this.waveState = null;
     this.waveCooldown = 0;
     this.waveInfo = null;
@@ -193,7 +195,20 @@ class BallDetector {
       if (Math.abs(cr[i] - fcr) + Math.abs(cg[i] - fcg) < tol) { const c = this.cellOf[i]; cells[c] += lum[i]; cnt[c]++; }
     }
     for (let c = 0; c < cells.length; c++) cells[c] = cnt[c] > 20 ? cells[c] / cnt[c] : flum;
-    const felt = { cr: fcr, cg: fcg, lum: flum, cells, ignore: [] };
+    // How much does THIS cloth vary (lighting, texture, camera noise)? Thresholds come
+    // from that instead of fixed numbers, so gray, blue, green or red cloth all work.
+    const ratios = [], dists = [];
+    for (let i = 0; i < N; i += 2) {
+      const dist = Math.abs(cr[i] - fcr) + Math.abs(cg[i] - fcg);
+      if (dist < tol) { ratios.push(lum[i] / cells[this.cellOf[i]]); dists.push(dist); }
+    }
+    ratios.sort((x, y) => x - y); dists.sort((x, y) => x - y);
+    const q = (arr, p) => arr.length ? arr[Math.min(arr.length - 1, Math.floor(arr.length * p))] : null;
+    const lo = q(ratios, 0.04), hi = q(ratios, 0.96), d96 = q(dists, 0.96);
+    const felt = { cr: fcr, cg: fcg, lum: flum, cells, ignore: [],
+      lumLo: lo ? Math.min(0.8, lo * 0.85) : 0.42,
+      lumHi: hi ? Math.max(1.15, hi * 1.12) : 1.8,
+      tol: d96 != null ? Math.min(0.08, Math.max(0.02, d96 * 1.6)) : 0.06 };
     this.calib.felt = felt;
     // anything non-cloth touching the edge right now (pocket mouths, rail corners)
     // is fixed scenery: ignore it from now on (grown by 1 px)
@@ -203,10 +218,11 @@ class BallDetector {
     // only pocket mouths and thin strips along the cushions — not a ball sitting on the rail
     const pockets = [[0, 0], [W / 2, 0], [W - 1, 0], [0, H - 1], [W / 2, H - 1], [W - 1, H - 1]];
     const isScenery = c => {
-      if (!c.edge || c.area >= N * 0.02) return false;
+      if (!c.edge || c.area >= N * 0.15) return false;
       const w = c.rect[2] - c.rect[0] + 1, h = c.rect[3] - c.rect[1] + 1;
       if (Math.max(w, h) > 40 && Math.min(w, h) <= EDGE + 2) return true;        // strip along a cushion
-      return pockets.some(([px, py]) => Math.hypot(c.cx - px, c.cy - py) < this.inch(6)); // pocket mouth
+      if (pockets.some(([px, py]) => Math.hypot(c.cx - px, c.cy - py) < this.inch(6))) return true; // pocket mouth
+      return c.area > this.ballArea * 3;   // rail / wood showing inside the marked corners (not a ball on the rail)
     };
     const edgeIds = new Set(this.comps.filter(isScenery).map(c => c.id));
     const ign = new Set();
@@ -249,7 +265,8 @@ class BallDetector {
   computeMask() {
     const { N, cr, cg, lum, mask, cellOf } = this;
     const felt = this.calib.felt, cells = felt.cells;
-    const tol = this.feltTol;
+    const tol = (felt.tol || 0.06) * (this.feltTol / 0.06);
+    const lumLo = felt.lumLo || 0.42, lumHi = felt.lumHi || 1.8;
     // exposure gain from cloth-colored pixels
     let gn = 0, gd = 0;
     for (let i = 0; i < N; i += 3) {
@@ -260,7 +277,7 @@ class BallDetector {
     for (let i = 0; i < N; i++) {
       const fl = cells[cellOf[i]] * gain;
       const L = lum[i];
-      let m = L < 0.42 * fl || L > 1.8 * fl;
+      let m = L < lumLo * fl || L > lumHi * fl;
       if (!m && L > 22) m = Math.abs(cr[i] - felt.cr) + Math.abs(cg[i] - felt.cg) > tol;
       mask[i] = m ? 1 : 0;
     }
@@ -481,6 +498,7 @@ class BallDetector {
       const isOcc = (c.edge && c.area > A * 2.2)            // person / arm reaching in from the side
         || (long > d * 5 && fill < 0.35)                     // cue stick, bridge
         || c.area > A * 30;                                  // something huge
+      if (isOcc && c.edge && this.isStaticBlob(c)) { c.kind = 'scenery'; continue; }   // rail, pocket, chalk: part of the room
       if (isOcc) { c.kind = 'occ'; occ.push(c); continue; }
       c.kind = 'ball';
       c.n = Math.max(1, Math.round(c.area / A - 0.2));   // lean low: a fat single ball is still one
@@ -496,6 +514,29 @@ class BallDetector {
     this.balls = balls;
     this.occluders = occ;
     this.count = balls.reduce((s, b) => s + b.n, 0);
+    this.updateStaticAge();
+  }
+
+  // A blob reaching in from the edge that hasn't changed for ~10 s is part of the room
+  // (a rail or pocket inside the marked corners, a chalk cube), not a person.
+  // It stops being ignored the moment those pixels turn back into cloth.
+  isStaticBlob(c) {
+    const { W, label, staticAge } = this;
+    const old = Math.round(10000 / this.interval);
+    let n = 0, s = 0;
+    for (let y = c.rect[1]; y <= c.rect[3]; y++) for (let x = c.rect[0]; x <= c.rect[2]; x++) {
+      const i = y * W + x;
+      if (label[i] !== c.id) continue;
+      n++; if (staticAge[i] >= old) s++;
+    }
+    return n > 0 && s / n > 0.85;
+  }
+  updateStaticAge() {
+    const { N, label, staticAge } = this;
+    const edgeIds = new Set(this.comps.filter(c => c.kind === 'occ' || c.kind === 'scenery').map(c => c.id));
+    for (let i = 0; i < N; i++) {
+      if (edgeIds.has(label[i])) { if (staticAge[i] < 65000) staticAge[i]++; } else staticAge[i] = 0;
+    }
   }
 
   // ---------- taught balls ----------
@@ -649,7 +690,7 @@ class BallDetector {
       let r = 10, g = 60, b = 40;
       if (mask[i]) {
         const k = kind.get(label[i]);
-        if (k === 'ball') { r = g = b = 240; } else if (k === 'occ') { r = 220; g = 50; b = 50; } else { r = g = b = 90; }
+        if (k === 'ball') { r = g = b = 240; } else if (k === 'occ') { r = 220; g = 50; b = 50; } else if (k === 'scenery') { r = 60; g = 70; b = 110; } else { r = g = b = 90; }
       }
       if (excl[i]) { r = r * 0.6 + 60; b = b * 0.6 + 80; }
       if (xorNow[i]) { r = 255; g = 220; b = 0; }
